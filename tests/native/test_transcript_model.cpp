@@ -51,6 +51,8 @@ int firstRow(const TranscriptModel& m, ItemKind k) {
     return -1;
 }
 
+QString str(const QJsonObject& o, const char* key) { return o.value(QLatin1String(key)).toString(); }
+
 }  // namespace
 
 class TranscriptModelTest : public QObject {
@@ -340,6 +342,51 @@ private Q_SLOTS:
         QSignalSpy after(&m, &QAbstractItemModel::rowsInserted);
         m.applyFrame(QJsonObject{{"type", "notice"}, {"message", "hello"}});
         QCOMPARE(after.count(), 1);
+    }
+
+    // One card per notebook finding, kept current by id; on replay the card comes back from the tool's result.
+    void findingCardsUpdateInPlaceAndReplay() {
+        TranscriptModel m;
+        const QJsonObject f1{{"type", "rikugan_finding"}, {"id", "F-1"}, {"category", "function_purpose"}, {"summary", "checks the key"},
+                             {"address", "0x401000"}, {"status", "draft"}};
+        m.applyFrame(f1);
+        QJsonObject judged = f1;
+        judged.insert("status", "rejected");
+        judged.insert("verdict_reason", "it compares a date");
+        m.applyFrame(judged);
+        m.applyFrame(QJsonObject{{"type", "rikugan_finding"}, {"id", "F-2"}, {"summary", "other"}});
+        m.applyFrame(QJsonObject{{"type", "rikugan_patch_applied"}, {"address", "0x401010"}, {"description", "nop the jz"}});
+        QCOMPARE(kinds(m), (QList<ItemKind>{ItemKind::Finding, ItemKind::Finding, ItemKind::Finding}));
+        QCOMPARE(str(m.at(0).payload, "findingId"), QString("F-1"));
+        QCOMPARE(str(m.at(0).payload, "status"), QString("rejected"));
+        QCOMPARE(str(m.at(0).payload, "verdictReason"), QString("it compares a date"));
+        QCOMPARE(m.at(0).title, QString("function_purpose"));
+        QCOMPARE(str(m.at(1).payload, "findingId"), QString("F-2"));
+        QVERIFY(str(m.at(2).payload, "findingId").isEmpty());  // a patch is not a notebook finding
+
+        const auto call = [](const char* id, const char* name) {
+            return QJsonObject{{"role", "assistant"},
+                               {"content", QJsonArray{QJsonObject{{"type", "toolCall"}, {"id", id}, {"name", name}, {"arguments", QJsonObject{}}}}}};
+        };
+        const auto result = [](const char* id, const char* name, bool isError, const QJsonObject& finding) {
+            return QJsonObject{{"role", "toolResult"}, {"toolCallId", id}, {"toolName", name}, {"isError", isError},
+                               {"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", "Recorded"}}}},
+                               {"details", QJsonObject{{"rikugan", QJsonObject{{"finding", finding}}}}}};
+        };
+        const QJsonObject f7{{"id", "F-7"}, {"summary", "builds the URL"}, {"status", "verified"}, {"category", "behavior"}};
+        TranscriptModel replay;
+        replay.applyTranscript(QJsonArray{QJsonObject{{"role", "user"}, {"content", "look"}}, call("c1", "record_finding"),
+                                          result("c1", "record_finding", false, f7), call("c2", "record_finding"),
+                                          result("c2", "record_finding", true, QJsonObject{{"id", "F-8"}, {"summary", "x"}})});
+        int cards = 0;
+        for (int i = 0; i < replay.rowCount(); ++i) {
+            if (replay.at(i).kind != ItemKind::Finding) continue;
+            ++cards;
+            QCOMPARE(str(replay.at(i).payload, "findingId"), QString("F-7"));
+            QCOMPARE(str(replay.at(i).payload, "status"), QString("verified"));
+            QCOMPARE(replay.at(i - 1).kind, ItemKind::Tool);  // under the call that recorded it
+        }
+        QCOMPARE(cards, 1);
     }
 
     // One rule decides which user messages the user typed: the live stream, a replay and the Markdown export show the

@@ -27,6 +27,7 @@ private:
     QCheckBox* silentRetry_ = nullptr;
     QCheckBox* smoothStreaming_ = nullptr;
     QSpinBox* smoothMs_ = nullptr;
+    QCheckBox* verifyFindings_ = nullptr;
     QCheckBox* filesystem_ = nullptr;
     QCheckBox* shell_ = nullptr;
     QCheckBox* approveMutations_ = nullptr;

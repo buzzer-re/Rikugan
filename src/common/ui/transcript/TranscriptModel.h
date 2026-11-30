@@ -71,7 +71,8 @@ struct TranscriptItem {
     QList<AgentRow> agents;
     // cards: Permission {key, tool, kind, details, subagentId}; Approval {kind, toolName, arguments, reason};
     // Question {question, options}; Dialog {id, method, title, options, placeholder, message}; Decision {kind,
-    // payload, steps status}; Finding {address, relevance}; Note {genre, path}
+    // payload, steps status}; Finding {address, function, findingId, status, confidence, verdictReason} (a patch:
+    // {address}); Note {genre, path}
     QJsonObject payload;
     bool resolved = false;
     QString resolution;    // what the user chose, or "cancelled"
@@ -156,6 +157,8 @@ private:
     void restoreAssistant(const QJsonObject& m);
     void restoreToolResult(const QJsonObject& m);
     void computeChips(TranscriptItem& t);
+    void upsertFinding(const QJsonObject& finding);  // a NotebookFinding's JSON
+    void refreshFindings(const QString& id);         // from the notebook ("": every finding row)
     void learnSymbols(const QJsonObject& args);  // {address, new_name|name|function_name}
     ToolKind kindOf(const QString& tool) const;
 
@@ -169,6 +172,7 @@ private:
     QString textLead_;       // whitespace streamed before the text row exists (it opens on the first visible text)
     quint64 localEcho_ = 0;  // the newest addLocalUser row
     QHash<QString, quint64> tools_;      // toolCallId -> item (cleared at turn_start: providers reuse ids)
+    QMetaObject::Connection notebookConn_;  // the chat's database notebook: its finding rows follow the verifier
     QHash<int, QString> blockTool_;      // contentIndex of the streaming message -> toolCallId
     QHash<QString, quint64> agentTask_;  // spawn_subagent toolCallId -> Task item
     QSet<QString> hostTools_;

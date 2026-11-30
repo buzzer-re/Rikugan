@@ -10,10 +10,12 @@
 #include "TestEnv.h"
 #include "common/agent/ChatContext.h"
 #include "common/agent/ChatTools.h"
+#include "common/agent/ChatSession.h"
 #include "common/agent/DbContext.h"
 #include "common/agent/Notebook.h"
 #include "common/config/RikuganConfig.h"
 #include "common/tools/ToolDispatcher.h"
+#include "common/ui/transcript/TranscriptModel.h"
 
 namespace {
 
@@ -211,6 +213,27 @@ private Q_SLOTS:
         const rk::NotebookFinding f = *db->notebook->get(skipped);
         QCOMPARE(f.status, QStringLiteral("draft"));
         QVERIFY(f.verdictReason.isEmpty());
+    }
+
+    // A chat's card shows the finding as the notebook has it now: the verdict arrives after the tool returned.
+    void chatCardFollowsTheNotebook() {
+        rk::RikuganConfig::instance().verifyFindings = false;
+        rk::ChatSession session(db, db->chats->create());
+        rk::ui::TranscriptModel model;
+        model.bind(&session);
+        bool merged = false;
+        const rk::NotebookFinding f = db->notebook->record(finding(QStringLiteral("Parses the C2 reply"), 0x405000), &merged);
+        QJsonObject event = f.toJson();
+        event.insert(QStringLiteral("type"), QStringLiteral("rikugan_finding"));
+        model.applyFrame(event);
+        QCOMPARE(model.rowCount(), 1);
+        db->notebook->update(f.id, [](rk::NotebookFinding& x) {
+            x.status = QStringLiteral("verified");
+            x.verdictReason = QStringLiteral("0x405010 parses it");
+        });
+        QVERIFY(rktest::waitFor([&] { return model.at(0).payload.value(QStringLiteral("status")).toString() == QLatin1String("verified"); }, 5000));
+        QCOMPARE(model.at(0).payload.value(QStringLiteral("verdictReason")).toString(), QStringLiteral("0x405010 parses it"));
+        QCOMPARE(model.rowCount(), 1);
     }
 };
 RK_TEST(NotebookTest)

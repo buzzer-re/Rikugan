@@ -1,7 +1,7 @@
 #pragma once
-// The panel's top line: the chat title (opens the chat switcher), the host's MCP server switch (Binary Ninja), the
-// full-window button (Binary Ninja's sidebar), the command palette, a new chat and the overflow menu (fork, rename, export, delete, undo, bulk renamer, agents,
-// settings).
+// The panel's top line: the chat title (opens the chat switcher), the database's findings, the host's MCP server
+// switch (Binary Ninja), the full-window button (Binary Ninja's sidebar), the command palette, a new chat and the
+// overflow menu (fork, rename, export, delete, undo, bulk renamer, agents, settings).
 #include <QWidget>
 
 QT_FORWARD_DECLARE_CLASS(QAction)
@@ -24,6 +24,10 @@ public:
     // The full-window toggle, shown only where the host offers one: expands a sidebar panel into a window-sized tab
     // (`full` false), or takes that tab back to the sidebar (`full` true).
     void setWindowToggle(bool shown, bool full);
+    // The Findings button: how many findings are not settled yet (drafts and those being checked, shown in its label
+    // when there is room), and whether the Findings page is open.
+    void setFindings(int count, bool open);
+    void setFindingsShown(bool shown);  // only with a database
     QWidget* titleButton() const;
 
 Q_SIGNALS:
@@ -41,6 +45,7 @@ Q_SIGNALS:
     void settingsRequested();
     void hostMcpClicked();
     void windowToggleRequested();
+    void findingsRequested();
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -55,6 +60,9 @@ private:
     bool mcpOn_ = false;
     bool mcpBusy_ = false;
     QToolButton* full_ = nullptr;
+    QToolButton* findings_ = nullptr;
+    int findingCount_ = 0;
+    bool findingsOpen_ = false;
     bool fullWindow_ = false;
     QToolButton* palette_ = nullptr;
     QToolButton* add_ = nullptr;

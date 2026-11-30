@@ -28,6 +28,14 @@ ConsoleHeader::ConsoleHeader(QWidget* parent) : QWidget(parent) {
     row->addWidget(title_, 0);
     row->addStretch(1);
 
+    findings_ = new QToolButton(this);
+    findings_->setObjectName(QStringLiteral("rk_findings_button"));
+    findings_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    findings_->setIconSize(QSize(12, 12));
+    findings_->setCursor(Qt::PointingHandCursor);
+    findings_->setToolTip(tr("Findings: what the agent established about this binary, each checked against it"));
+    findings_->hide();  // until a database shows
+    row->addWidget(findings_);
     mcp_ = new QToolButton(this);
     mcp_->setObjectName(QStringLiteral("rk_mcp"));
     mcp_->setCursor(Qt::PointingHandCursor);
@@ -75,6 +83,7 @@ ConsoleHeader::ConsoleHeader(QWidget* parent) : QWidget(parent) {
     connect(add_, &QToolButton::clicked, this, &ConsoleHeader::newChatRequested);
     connect(mcp_, &QToolButton::clicked, this, &ConsoleHeader::hostMcpClicked);
     connect(full_, &QToolButton::clicked, this, &ConsoleHeader::windowToggleRequested);
+    connect(findings_, &QToolButton::clicked, this, &ConsoleHeader::findingsRequested);
     connect(&ThemeNotifier::instance(), &ThemeNotifier::changed, this, &ConsoleHeader::restyle);
     restyle();
     setTitle(tr("New chat"));
@@ -97,13 +106,16 @@ void ConsoleHeader::fit() {
     // the platform's own spelling of the shortcut: Ctrl+K, or ⌘K on macOS
     palette_->setText(QKeySequence(QStringLiteral("Ctrl+K")).toString(QKeySequence::NativeText));
     mcp_->setText(dot + QStringLiteral(" MCP"));
+    const QString count = findingCount_ ? QStringLiteral(" %1").arg(findingCount_) : QString();
+    findings_->setText(tr("Findings") + count);
     auto needed = [this] {
         const QMargins m = layout()->contentsMargins();
         int w = m.left() + m.right() + title_->sizeHint().width();
-        for (QToolButton* b : {mcp_, full_, palette_, add_, more_})
+        for (QToolButton* b : {findings_, mcp_, full_, palette_, add_, more_})
             if (!b->isHidden()) w += b->sizeHint().width() + layout()->spacing();
         return w;
     };
+    if (needed() > width()) findings_->setText(count.trimmed());
     if (needed() > width()) palette_->setText(QString());
     if (needed() > width()) mcp_->setText(dot);
 }
@@ -133,6 +145,18 @@ void ConsoleHeader::setWindowToggle(bool shown, bool full) {
     restyle();
 }
 
+void ConsoleHeader::setFindings(int count, bool open) {
+    if (count == findingCount_ && open == findingsOpen_) return;
+    findingCount_ = count;
+    findingsOpen_ = open;
+    restyle();
+}
+
+void ConsoleHeader::setFindingsShown(bool shown) {
+    findings_->setVisible(shown);
+    fit();
+}
+
 QWidget* ConsoleHeader::titleButton() const { return title_; }
 
 void ConsoleHeader::restyle() {
@@ -144,15 +168,18 @@ void ConsoleHeader::restyle() {
     palette_->setFont(t.uiSmall);
     palette_->setIcon(kindIcon(QStringLiteral("search"), t.fg2));
     full_->setIcon(kindIcon(fullWindow_ ? QStringLiteral("collapse") : QStringLiteral("expand"), t.fg2));
+    findings_->setFont(t.uiSmall);
+    findings_->setIcon(kindIcon(QStringLiteral("finding"), findingsOpen_ ? t.accent : t.fg2));
     mcp_->setFont(t.uiSmall);
     setStyleSheet(QStringLiteral("#rk_header { background: %1; border-bottom: 1px solid %2; }"
                                  "#rk_header QToolButton { color: %3; border: none; border-radius: 5px; padding: 3px 7px; }"
                                  "#rk_header QToolButton:hover { background: %4; }"
                                  "#rk_header QToolButton::menu-indicator { image: none; width: 0; }"
                                  "#rk_title { color: %5; }"
-                                 "#rk_header #rk_mcp { color: %6; }")
+                                 "#rk_header #rk_mcp { color: %6; }"
+                                 "#rk_header #rk_findings_button { color: %7; }")
                       .arg(t.bg.name(), t.line.name(), t.fg2.name(), t.bg3.name(), t.fg.name(),
-                           (mcpOn_ ? t.accent : t.fg2).name()));
+                           (mcpOn_ ? t.accent : t.fg2).name(), (findingsOpen_ ? t.accent : t.fg2).name()));
     fit();
 }
 

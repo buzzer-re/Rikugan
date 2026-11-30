@@ -240,6 +240,18 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
     thinking_->setObjectName(QStringLiteral("thinkingCombo"));
     form_->addRow(tr("Thinking:"), thinking_);
 
+    verifierModel_ = new QComboBox;
+    verifierModel_->setObjectName(QStringLiteral("verifierModelCombo"));
+    verifierModel_->setToolTip(tr("The model of the agent that checks each finding against the binary (Behavior: "
+                                  "\"Check each finding\"). A different model from the chat's catches more of its "
+                                  "mistakes; a smaller one costs less."));
+    wantedVerifier_ = cfg.verifierModel;
+    fillVerifierCombo();
+    connect(verifierModel_, &QComboBox::currentIndexChanged, this, [this] {
+        if (!filling_) wantedVerifier_ = verifierModel_->currentData().toString();
+    });
+    form_->addRow(tr("Verifier model:"), verifierModel_);
+
     status_ = new QLabel;
     status_->setObjectName(QStringLiteral("providerStatus"));
     status_->setWordWrap(true);
@@ -405,6 +417,7 @@ void ProviderTab::refreshModels() {
         }
         models_ = settings::dataOf(r).value(QStringLiteral("models")).toArray();
         fillProviderCombo();
+        fillVerifierCombo();
     });
 }
 
@@ -579,6 +592,21 @@ void ProviderTab::fillThinkingCombo() {
     thinking_->setCurrentIndex(idx);
 }
 
+// "Same as the chat", then every model with a login or key, from any provider
+void ProviderTab::fillVerifierCombo() {
+    filling_ = true;
+    verifierModel_->clear();
+    verifierModel_->addItem(tr("Same as the chat"), QString());
+    for (const QJsonValue& v : models_) {
+        const QString key = keyOf(v.toObject());
+        if (verifierModel_->findData(key) < 0) verifierModel_->addItem(key, key);
+    }
+    if (!wantedVerifier_.isEmpty() && verifierModel_->findData(wantedVerifier_) < 0)
+        verifierModel_->addItem(wantedVerifier_, wantedVerifier_);  // configured but not available right now
+    verifierModel_->setCurrentIndex(std::max(0, int(verifierModel_->findData(wantedVerifier_))));
+    filling_ = false;
+}
+
 void ProviderTab::updateConnectionRows() {
     const int i = customIndex(currentProvider());
     const bool custom = i >= 0;
@@ -719,6 +747,7 @@ QString ProviderTab::validate() const {
 void ProviderTab::apply(RikuganConfig& c) const {
     c.model = modelKey();
     c.thinking = thinking_->currentData().toString();
+    c.verifierModel = verifierModel_->currentData().toString();
     c.useOmcLogins = useOmcLogins_->isChecked();
     c.useExternalLogins = useExternal_->isChecked();
     c.discoverLocalModels = discover_->isChecked();

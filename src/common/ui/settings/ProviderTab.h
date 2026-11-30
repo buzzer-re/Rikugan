@@ -44,6 +44,7 @@ private:
     void onProviderChanged();
     void fillModelCombo();
     void fillThinkingCombo();
+    void fillVerifierCombo();
     void updateAccountRow();
     void updateConnectionRows();
 
@@ -61,7 +62,7 @@ private:
 
     void setStatus(QLabel* l, const QString& text, const char* style);
 
-    QString wantedModel_, wantedThinking_, wantedProvider_;
+    QString wantedModel_, wantedThinking_, wantedProvider_, wantedVerifier_;
     QJsonArray models_;               // get_available_models: credentialed models only
     QList<LoginProvider> logins_;     // get_login_providers, in omc's order
     QJsonObject auth_;                // auth.json: which providers hold a login or a key
@@ -89,6 +90,7 @@ private:
     QLabel* connTestResult_ = nullptr;
     QComboBox* model_ = nullptr;
     QComboBox* thinking_ = nullptr;
+    QComboBox* verifierModel_ = nullptr;
     QLabel* status_ = nullptr;
     QLabel* restartHint_ = nullptr;
     QCheckBox* useOmcLogins_ = nullptr;

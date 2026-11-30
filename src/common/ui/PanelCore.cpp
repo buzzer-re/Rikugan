@@ -54,6 +54,7 @@
 #include "common/ui/console/StatusLine.h"
 #include "common/ui/console/UpdateBar.h"
 #include "common/ui/settings/SettingsDialog.h"
+#include "common/ui/findings/FindingsPage.h"
 #include "common/ui/tools/ToolsPanel.h"
 #include "common/ui/transcript/TranscriptModel.h"
 #include "common/ui/transcript/TranscriptView.h"
@@ -70,7 +71,11 @@ namespace {
 constexpr int kThemeCheckDelayMs = 120;
 constexpr int kPaletteWidth = 560;
 constexpr int kRecentChats = 6;
-constexpr int kSetupPage = 2;  // pages: chat, bulk renamer, connect a model
+// the panel's pages
+constexpr int kChatPage = 0;
+constexpr int kToolsPage = 1;  // bulk renamer
+constexpr int kSetupPage = 2;  // connect a model
+constexpr int kFindingsPage = 3;
 const QString kOpenKey = QStringLiteral("!open");
 
 QString modelOf(const QJsonObject& state) {
@@ -105,6 +110,7 @@ struct PanelCore::Impl {
     StatusLine* status = nullptr;
     ToolsPanel* tools = nullptr;
     GetStarted* setup = nullptr;
+    FindingsPage* findings = nullptr;
     bool setupDismissed = false;  // "Not now": it comes back only when a prompt needs a model
     LoginSheet* login = nullptr;
     ModelPicker* picker = nullptr;
@@ -334,7 +340,7 @@ struct PanelCore::Impl {
         composer->setQueue(c.session->queued());
         // a chat with history: open its session, which replays the transcript
         if (!c.session->entry().sessionFile.isEmpty()) c.session->ensureOpen();
-        pages->setCurrentIndex(0);
+        pages->setCurrentIndex(kChatPage);
         syncChrome();
     }
 
@@ -623,16 +629,34 @@ struct PanelCore::Impl {
     }
 
     void leaveSetup() {
-        pages->setCurrentIndex(0);
+        pages->setCurrentIndex(kChatPage);
+        composer->focusInput();
+    }
+
+    // the header's Findings button: opens the page, or closes it when it shows
+    void toggleFindings() {
+        if (pages->currentIndex() == kFindingsPage) {
+            leaveFindings();
+            return;
+        }
+        closePopups();
+        pages->setCurrentIndex(kFindingsPage);
+    }
+
+    void leaveFindings() {
+        pages->setCurrentIndex(kChatPage);
         composer->focusInput();
     }
 
     void onPageChanged(int index) {
         const bool setupShown = index == kSetupPage;
-        strip->setVisible(!setupShown && agentId.isEmpty());
-        agentBar->setVisible(!setupShown && !agentId.isEmpty());
-        composer->setVisible(!setupShown);
-        status->setVisible(!setupShown);
+        // the setup and the findings are screens of their own: no chat strip, composer or status line under them
+        const bool chatChrome = index == kChatPage || index == kToolsPage;
+        strip->setVisible(chatChrome && agentId.isEmpty());
+        agentBar->setVisible(chatChrome && !agentId.isEmpty());
+        composer->setVisible(chatChrome);
+        status->setVisible(chatChrome);
+        header->setFindings(findings->property("count").toInt(), index == kFindingsPage);
         if (setupShown) {
             mcpBar->hide();
             header->setTitle(QObject::tr("Connect a model"), QStringLiteral("plug"));
@@ -662,7 +686,7 @@ struct PanelCore::Impl {
         if (show == agents->isVisible() && !show) return;
         agents->setVisible(show);
         if (show) {
-            pages->setCurrentIndex(0);
+            pages->setCurrentIndex(kChatPage);
             const int total = split->height();
             split->setSizes({total * 3 / 5, total * 2 / 5});
         }
@@ -839,6 +863,7 @@ struct PanelCore::Impl {
             if (c->context()->mutations->size() > 0) action(QStringLiteral("undo"), QStringLiteral("\u21B6"), QObject::tr("Undo last database change"));
         }
         action(QStringLiteral("renamer"), QStringLiteral("\u2630"), QObject::tr("Bulk renamer"));
+        action(QStringLiteral("findings"), QStringLiteral("\u25C6"), QObject::tr("Findings"));
         action(QStringLiteral("settings"), QStringLiteral("\u2638"), QObject::tr("Settings"));
         action(QStringLiteral("update"), QStringLiteral("\u21BB"), QObject::tr("Check for updates"));
         for (const CommandInfo& ci : CommandRouter::catalog()) {
@@ -883,7 +908,8 @@ struct PanelCore::Impl {
         else if (a == QLatin1String("export")) exportChat(current);
         else if (a == QLatin1String("delete")) deleteChat(current);
         else if (a == QLatin1String("undo")) submit(QStringLiteral("/undo 1"));
-        else if (a == QLatin1String("renamer")) pages->setCurrentIndex(1);
+        else if (a == QLatin1String("renamer")) pages->setCurrentIndex(kToolsPage);
+        else if (a == QLatin1String("findings")) toggleFindings();
         else if (a == QLatin1String("settings")) q->openSettings();
         else if (a == QLatin1String("update")) update::Updater::instance().check(true);
     }
@@ -970,6 +996,8 @@ void PanelCore::Impl::build() {
     pages->addWidget(tools);
     setup = new GetStarted;  // its pages scroll themselves (a short host pane, Binary Ninja's sidebar)
     pages->addWidget(setup);  // kSetupPage
+    findings = new FindingsPage(pages);
+    pages->addWidget(findings);  // kFindingsPage
     QObject::connect(pages, &QStackedWidget::currentChanged, q, [this](int i) { onPageChanged(i); });
     layout->addWidget(pages, 1);
     layout->addWidget(strip);
@@ -997,7 +1025,8 @@ void PanelCore::Impl::build() {
     QObject::connect(header, &ConsoleHeader::deleteRequested, q, [this] { deleteChat(current); });
     QObject::connect(header, &ConsoleHeader::undoRequested, q, [this] { submit(QStringLiteral("/undo 1")); });
     QObject::connect(header, &ConsoleHeader::agentsRequested, q, [this] { toggleAgents(!agents->isVisible()); });
-    QObject::connect(header, &ConsoleHeader::renamerRequested, q, [this] { pages->setCurrentIndex(1); });
+    QObject::connect(header, &ConsoleHeader::renamerRequested, q, [this] { pages->setCurrentIndex(kToolsPage); });
+    QObject::connect(header, &ConsoleHeader::findingsRequested, q, [this] { toggleFindings(); });
     QObject::connect(header, &ConsoleHeader::settingsRequested, q, [this] { q->openSettings(); });
 
     QObject::connect(strip, &ActivityStrip::agentsClicked, q, [this] { toggleAgents(!agents->isVisible()); });
@@ -1077,7 +1106,7 @@ void PanelCore::Impl::build() {
     QObject::connect(picker, &ModelPicker::modelsChanged, q, [this] {
         syncActivity();
         // first run (or every login gone): the panel opens on the setup
-        if (needsSetup() && !setupDismissed && pages->currentIndex() == 0) showSetup();
+        if (needsSetup() && !setupDismissed && pages->currentIndex() == kChatPage) showSetup();
     });
     QObject::connect(picker, &ModelPicker::refreshed, q, [this] { setup->setModels(picker->models()); });
     QObject::connect(login, &LoginSheet::connected, q, [this](const QString& id) {
@@ -1103,7 +1132,15 @@ void PanelCore::Impl::build() {
         else if (key.startsWith(QLatin1String("agent:"))) openAgentChat(key.mid(6));
         else selectChat(key);
     });
-    QObject::connect(tools, &ToolsPanel::backRequested, q, [this] { pages->setCurrentIndex(0); });
+    QObject::connect(tools, &ToolsPanel::backRequested, q, [this] { pages->setCurrentIndex(kChatPage); });
+    QObject::connect(findings, &FindingsPage::backRequested, q, [this] { leaveFindings(); });
+    QObject::connect(findings, &FindingsPage::navigateRequested, q, [this](quint64 ea) {
+        if (db) db->host->navigate(ea);
+    });
+    QObject::connect(findings, &FindingsPage::countChanged, q, [this](int n) {
+        findings->setProperty("count", n);
+        header->setFindings(n, pages->currentIndex() == kFindingsPage);
+    });
     // a closed picker gives the keyboard back to the composer (the panel's shortcuts need focus inside it)
     for (PalettePopup* p : {palette, switcher, static_cast<PalettePopup*>(picker)})
         QObject::connect(p, &PalettePopup::dismissed, q, [this] {
@@ -1162,6 +1199,9 @@ void PanelCore::setDatabase(std::shared_ptr<DbContext> db) {
     if (d->db) setThemeHost(d->db->host->hostName());
     refreshTheme(window());
     d->tools->setDatabase(d->db);
+    d->findings->setDatabase(d->db);
+    d->header->setFindingsShown(bool(d->db));
+    if (!d->db && d->pages->currentIndex() == kFindingsPage) d->leaveFindings();
     d->composer->setCommands(CommandRouter::catalog());
     d->loadBinarySummary();
     if (d->db) d->picker->refresh();  // friendly model names for the pill
@@ -1188,16 +1228,16 @@ void PanelCore::setLocation(uint64_t address, const QString& functionName) {
 void PanelCore::submitToCurrentChat(const QString& text) { d->submit(text); }
 
 void PanelCore::prefillComposer(const QString& text) {
-    d->pages->setCurrentIndex(0);
+    d->pages->setCurrentIndex(kChatPage);
     d->composer->setText(text);
 }
 
 void PanelCore::addToBulkRenamer(const QList<quint64>& functionAddresses) {
-    d->pages->setCurrentIndex(1);
+    d->pages->setCurrentIndex(kToolsPage);
     d->tools->addToRenamer(functionAddresses);
 }
 
-void PanelCore::showTools() { d->pages->setCurrentIndex(1); }
+void PanelCore::showTools() { d->pages->setCurrentIndex(kToolsPage); }
 
 void PanelCore::setManagerShown(bool shown) {
     d->manager->setCanOpen(bool(d->opener));

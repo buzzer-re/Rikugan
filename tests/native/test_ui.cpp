@@ -13,12 +13,15 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QToolButton>
+#include <QListWidget>
+#include <QTextBrowser>
 #include <QtTest>
 
 #include "FakeHost.h"
 #include "TestEnv.h"
 #include "common/agent/ChatSession.h"
 #include "common/agent/DbContext.h"
+#include "common/agent/Notebook.h"
 #include "common/agent/Subagents.h"
 #include "common/config/RikuganConfig.h"
 #include "common/ui/PanelCore.h"
@@ -352,6 +355,78 @@ private Q_SLOTS:
         QCOMPARE(composer->text(), QStringLiteral("draft in the other database"));
         panel.setDatabase(nullptr);
         rk::ui::ChatHub::instance().closeDatabase(other->dbId);
+    }
+
+    // The header's Findings button opens the database's notebook as a page of its own and shows its count; the page
+    // follows the notebook, filters and searches it, and shows a finding's text as text (it comes from the binary).
+    void findingsPageFollowsTheNotebook() {
+        struct NavHost : UiHost {
+            std::atomic<quint64> went{0};
+            void navigate(uint64_t ea) override { went = ea; }
+        };
+        auto h = std::make_unique<NavHost>();
+        h->dbPath = dir.path() + "/findings.bndb";
+        NavHost* host = h.get();
+        const auto fdb = rk::DbContext::create(std::move(h));
+        rk::PanelCore panel;
+        panel.resize(1200, 700);
+        panel.show();
+        const QString tip = QStringLiteral("Findings: what the agent established about this binary, each checked against it");
+        auto button = [&]() -> QToolButton* {
+            for (QToolButton* b : panel.findChildren<QToolButton*>())
+                if (b->toolTip() == tip) return b;
+            return nullptr;
+        };
+        QVERIFY(button() && !button()->isVisibleTo(&panel));  // no database, no notebook
+        panel.setDatabase(fdb);
+        QVERIFY(button()->isVisibleTo(&panel));
+
+        rk::NotebookFinding a;
+        a.summary = QStringLiteral("<b>bold</b> key check");
+        a.address = 0x401000;
+        a.evidence = QStringLiteral("cmp eax, 0x1337");
+        a = fdb->notebook->record(a);
+        rk::NotebookFinding b;
+        b.summary = QStringLiteral("Builds the beacon URL");
+        b = fdb->notebook->record(b);
+        fdb->notebook->update(b.id, [](rk::NotebookFinding& f) {
+            f.status = QStringLiteral("rejected");
+            f.verdictReason = QStringLiteral("no URL is built there");
+        });
+        // the button counts what is not settled yet: one draft (the other was rejected)
+        QVERIFY2(rktest::waitFor([&] { return button()->text().endsWith(QLatin1String(" 1")); }, 5000), qPrintable(button()->text()));
+
+        auto* composer = panel.findChild<rk::ui::Composer*>();
+        auto* list = panel.findChild<QListWidget*>(QStringLiteral("findingsList"));
+        auto* detail = panel.findChild<QTextBrowser*>(QStringLiteral("findingsDetail"));
+        QVERIFY(list && detail && composer);
+        button()->click();
+        QVERIFY(list->isVisibleTo(&panel));
+        QVERIFY(!composer->isVisibleTo(&panel));
+        QCOMPARE(list->count(), 2);
+
+        panel.findChild<QToolButton*>(QStringLiteral("findingsFilter_rejected"))->click();
+        QCOMPARE(list->count(), 1);
+        QVERIFY2(detail->toPlainText().contains(QLatin1String("no URL is built there")), qPrintable(detail->toPlainText()));
+        panel.findChild<QToolButton*>(QStringLiteral("findingsFilter_all"))->click();
+        panel.findChild<QLineEdit*>(QStringLiteral("findingsSearch"))->setText(QStringLiteral("key check"));
+        QCOMPARE(list->count(), 1);
+        QVERIFY2(detail->toPlainText().contains(QLatin1String("<b>bold</b> key check")), qPrintable(detail->toPlainText()));
+        panel.findChild<QPushButton*>(QStringLiteral("findingsJump"))->click();
+        QCOMPARE(host->went.load(), quint64(0x401000));
+
+        // a verdict that lands while the page shows
+        fdb->notebook->update(a.id, [](rk::NotebookFinding& f) {
+            f.status = QStringLiteral("verified");
+            f.verdictReason = QStringLiteral("0x401004 compares the key");
+        });
+        QVERIFY(rktest::waitFor([&] { return detail->toPlainText().contains(QLatin1String("0x401004 compares the key")); }, 5000));
+
+        button()->click();  // closes it again
+        QVERIFY(composer->isVisibleTo(&panel));
+        panel.setDatabase(nullptr);
+        QVERIFY(!button()->isVisibleTo(&panel));
+        rk::ui::ChatHub::instance().closeDatabase(fdb->dbId);
     }
 
     // a subagent's conversation opens like a chat (its run so far, then live), the switcher lists it under its chat,

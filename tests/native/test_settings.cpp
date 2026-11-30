@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #endif
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFile>
@@ -77,6 +78,39 @@ private Q_SLOTS:
             clickOk(dlg);
         }
         QCOMPARE(rk::RikuganConfig::instance().model, QStringLiteral("modemock/m1"));
+        rk::RikuganConfig::instance() = original;
+        QVERIFY(original.save());
+    }
+
+    // The verifier may run on any provider's model, not only the chat's provider; empty means the chat's model.
+    void verifierModelAndSwitch() {
+        const rk::RikuganConfig original = rk::RikuganConfig::instance();
+        {
+            rk::SettingsDialog dlg;
+            auto* verifier = dlg.findChild<QComboBox*>(QStringLiteral("verifierModelCombo"));
+            auto* verify = dlg.findChild<QCheckBox*>(QStringLiteral("verifyFindings"));
+            QVERIFY(verifier && verify);
+            QVERIFY(verify->isChecked());
+            QVERIFY(rktest::waitFor([&] { return verifier->findData(QStringLiteral("modemock/m1")) >= 0; }, 30000));
+            QVERIFY(verifier->findData(QStringLiteral("mock/mock-1")) >= 0);
+            QCOMPARE(verifier->currentData().toString(), QString());  // same as the chat
+            verifier->setCurrentIndex(verifier->findData(QStringLiteral("modemock/m1")));
+            verify->setChecked(false);
+            clickOk(dlg);
+        }
+        QCOMPARE(rk::RikuganConfig::instance().verifierModel, QStringLiteral("modemock/m1"));
+        QCOMPARE(rk::RikuganConfig::load().verifierModel, QStringLiteral("modemock/m1"));
+        QVERIFY(!rk::RikuganConfig::load().verifyFindings);
+        {
+            // the choice survives the model list arriving (the combo is refilled then)
+            rk::SettingsDialog dlg;
+            auto* verifier = dlg.findChild<QComboBox*>(QStringLiteral("verifierModelCombo"));
+            QVERIFY(rktest::waitFor([&] { return verifier->count() > 2; }, 30000));
+            QCOMPARE(verifier->currentData().toString(), QStringLiteral("modemock/m1"));
+            verifier->setCurrentIndex(0);
+            clickOk(dlg);
+        }
+        QCOMPARE(rk::RikuganConfig::instance().verifierModel, QString());
         rk::RikuganConfig::instance() = original;
         QVERIFY(original.save());
     }

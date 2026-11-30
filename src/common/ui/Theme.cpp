@@ -194,6 +194,15 @@ void paintKind(QPainter& p, const QString& kind, const QColor& c, int s) {
         body.closeSubpath();
         p.drawPath(body);
         p.drawLine(QPointF(m, 9.5), QPointF(m, s - 1.5));
+    } else if (kind == QLatin1String("finding")) {  // a filled diamond: a finding of the notebook
+        QPainterPath d;
+        d.moveTo(m, 2.5);
+        d.lineTo(s - 3, m);
+        d.lineTo(m, s - 2.5);
+        d.lineTo(3, m);
+        d.closeSubpath();
+        p.setBrush(c);
+        p.drawPath(d);
     } else {  // agent: three linked nodes
         const QPointF a(m, 3.5), b(3.5, s - 3.5), d(s - 3.5, s - 3.5);
         p.drawLine(a, b);

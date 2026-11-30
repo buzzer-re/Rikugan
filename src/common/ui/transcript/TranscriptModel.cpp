@@ -143,6 +143,7 @@ TranscriptModel::~TranscriptModel() { SubagentRegistry::instance().removeObserve
 
 void TranscriptModel::bind(ChatSession* chat) {
     if (chat_) disconnect(chat_, nullptr, this, nullptr);
+    disconnect(notebookConn_);
     chat_ = chat;
     clear();
     if (!chat) return;
@@ -150,6 +151,7 @@ void TranscriptModel::bind(ChatSession* chat) {
         QSet<QString> names;
         for (const ToolSpec* s : db->registry.visible(chat->context()->profile, db->host->hasDecompiler())) names.insert(s->name);
         setHostTools(names);
+        if (db->notebook) notebookConn_ = connect(db->notebook->notifier(), &NotebookNotifier::changed, this, &TranscriptModel::refreshFindings);
     }
     connect(chat, &ChatSession::frame, this, &TranscriptModel::applyFrame);
     connect(chat, &ChatSession::transcriptLoaded, this, &TranscriptModel::applyTranscript);
@@ -630,20 +632,16 @@ void TranscriptModel::applyFrame(const QJsonObject& f) {
         if (chat_) activity([&](ChatActivity& a) { a.undoable = reversibleChanges(); });
     } else if (type == QLatin1String("rikugan_subagent_event")) {
         onSubagentEvent(f);
-    } else if (type == QLatin1String("rikugan_finding") || type == QLatin1String("rikugan_patch_applied")) {
+    } else if (type == QLatin1String("rikugan_finding")) {
+        upsertFinding(f);
+    } else if (type == QLatin1String("rikugan_patch_applied")) {
         TranscriptItem n;
         n.kind = ItemKind::Finding;
-        if (type == QLatin1String("rikugan_finding")) {
-            n.title = str(f, "category").isEmpty() ? QStringLiteral("general") : str(f, "category");
-            n.text = str(f, "summary");
-        } else {
-            n.title = QStringLiteral("patch_result");
-            n.text = str(f, "description");
-            if (!str(f, "original_hex").isEmpty() || !str(f, "new_hex").isEmpty())
-                n.text += QStringLiteral(" (%1 \u2192 %2)").arg(str(f, "original_hex"), str(f, "new_hex"));
-        }
-        n.payload = QJsonObject{{"address", str(f, "address")},
-                                {"relevance", str(f, "relevance").isEmpty() ? QStringLiteral("medium") : str(f, "relevance")}};
+        n.title = QStringLiteral("patch_result");
+        n.text = str(f, "description");
+        if (!str(f, "original_hex").isEmpty() || !str(f, "new_hex").isEmpty())
+            n.text += QStringLiteral(" (%1 \u2192 %2)").arg(str(f, "original_hex"), str(f, "new_hex"));
+        n.payload = QJsonObject{{"address", str(f, "address")}};
         computeChips(n);
         append(std::move(n));
     } else if (type == QLatin1String("rikugan_research_note")) {
@@ -1281,6 +1279,53 @@ void TranscriptModel::restoreToolResult(const QJsonObject& m) {
     fillToolResult(*t, result, isError);
     // the mutation log is not persisted: a replayed change is shown but cannot be undone from here
     t->mutationIndex = -1;
+    // a finding's card is not a frame of the transcript: it comes back from the tool's result, as it is now
+    const QJsonObject finding = m.value(QLatin1String("details")).toObject().value(QLatin1String("rikugan")).toObject()
+                                    .value(QLatin1String("finding")).toObject();
+    if (!isError && !finding.isEmpty()) {
+        upsertFinding(finding);
+        refreshFindings(str(finding, "id"));
+    }
+}
+
+// One row per notebook finding (key: its id), updated in place when the agent records it again or the verifier
+// judges it. `f` is a NotebookFinding's JSON.
+void TranscriptModel::upsertFinding(const QJsonObject& f) {
+    const QString id = str(f, "id");
+    TranscriptItem n;
+    n.kind = ItemKind::Finding;
+    n.key = id;
+    n.title = str(f, "category").isEmpty() ? QStringLiteral("general") : str(f, "category");
+    n.text = str(f, "summary");
+    n.payload = QJsonObject{{"address", str(f, "address")},
+                            {"function", str(f, "function")},
+                            {"findingId", id},
+                            {"status", str(f, "status").isEmpty() ? QStringLiteral("draft") : str(f, "status")},
+                            {"confidence", f.value(QLatin1String("confidence")).toDouble()},
+                            {"verdictReason", str(f, "verdict_reason")}};
+    computeChips(n);
+    const int row = id.isEmpty() ? -1 : rowOfKey(ItemKind::Finding, id);
+    if (row < 0) {
+        append(std::move(n));
+        return;
+    }
+    TranscriptItem& t = items_[row];
+    t.title = n.title;
+    t.text = n.text;
+    t.payload = n.payload;
+    t.chips = n.chips;
+    touch(row);
+}
+
+void TranscriptModel::refreshFindings(const QString& id) {
+    const std::shared_ptr<DbContext> db = chat_ ? chat_->db() : nullptr;
+    if (!db || !db->notebook) return;
+    for (int i = 0; i < items_.size(); ++i) {
+        const TranscriptItem& t = items_.at(i);
+        if (t.kind != ItemKind::Finding || t.key.isEmpty() || (!id.isEmpty() && t.key != id)) continue;
+        // a deleted finding keeps its last card
+        if (const std::optional<NotebookFinding> f = db->notebook->get(t.key)) upsertFinding(f->toJson());
+    }
 }
 
 }  // namespace rk::ui

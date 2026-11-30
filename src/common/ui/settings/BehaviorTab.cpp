@@ -90,6 +90,14 @@ BehaviorTab::BehaviorTab(const RikuganConfig& cfg, QWidget* parent) : QWidget(pa
     connect(smoothStreaming_, &QCheckBox::toggled, smoothMs_, &QSpinBox::setEnabled);
     form->addRow(smoothRow);
 
+    verifyFindings_ = new QCheckBox(tr("Check each finding with a separate read-only agent"));
+    verifyFindings_->setObjectName(QStringLiteral("verifyFindings"));
+    verifyFindings_->setChecked(cfg.verifyFindings);
+    verifyFindings_->setToolTip(tr("Each finding the agent records goes to the database's notebook. With this on, "
+                                   "another agent re-reads the binary to confirm or reject it, using the verifier "
+                                   "model from the Provider tab. It can only read the database."));
+    form->addRow(verifyFindings_);
+
     filesystem_ = new QCheckBox(tr("Allow file access without asking (read, write, edit)"));
     filesystem_->setChecked(cfg.autoAllowFiles);
     filesystem_->setToolTip(
@@ -182,6 +190,7 @@ void BehaviorTab::apply(RikuganConfig& c) const {
     c.silentRetryMode = silentRetry_->isChecked();
     c.smoothStreaming = smoothStreaming_->isChecked();
     c.smoothStreamingMs = smoothMs_->value();
+    c.verifyFindings = verifyFindings_->isChecked();
     c.autoAllowFiles = filesystem_->isChecked();
     c.autoAllowCommands = shell_->isChecked();
     c.approveMutations = approveMutations_->isChecked();

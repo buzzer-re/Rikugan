@@ -569,6 +569,21 @@ private:
             }
             return;
         }
+        case ItemKind::Finding: {
+            d->setMarkdown(linkify(it.text, it.chips), QTextDocument::MarkdownDialectGitHub);
+            polishMarkdown(d);
+            // the verifier's reason (or why it gave none) under the claim
+            const QString reason = str(it.payload, "verdictReason");
+            if (reason.isEmpty()) return;
+            QTextCursor c(d);
+            c.movePosition(QTextCursor::End);
+            c.insertBlock();
+            QTextCharFormat f;
+            f.setFont(t.uiSmall);
+            f.setForeground(str(it.payload, "status") == QLatin1String("rejected") ? t.err : t.fg3);
+            c.insertText(QStringLiteral("\u21B3 ") + reason, f);
+            return;
+        }
         default:
             break;
         }
@@ -995,21 +1010,39 @@ private:
             return;
         }
         case ItemKind::Finding: {
-            const QString rel = str(it.payload, "relevance");
-            const QColor bar = rel == QLatin1String("high") ? t.err : rel == QLatin1String("low") ? t.fg3 : t.warn;
+            // a notebook finding: its status (the verifier's); a patch record: the old amber bar
+            const QString status = str(it.payload, "status");
+            const QColor bar = status == QLatin1String("verified")    ? t.ok
+                               : status == QLatin1String("rejected")  ? t.err
+                               : status == QLatin1String("verifying") ? t.accent
+                               : status.isEmpty()                     ? t.warn
+                                                                      : t.fg3;
             roundRect(p, l.box, t.bg2, t.line);
             p->fillRect(QRect(l.box.left(), l.box.top() + 3, 3, l.box.height() - 6), bar);
             QFont f = t.uiSmall;
             f.setWeight(QFont::DemiBold);
             p->setFont(f);
             p->setPen(bar);
-            QString head = QStringLiteral("\u25C6 ") + it.title + QStringLiteral(" \u00b7 ") + rel;
+            const QString id = str(it.payload, "findingId");
+            const QString head = QStringLiteral("\u25C6 ") + (id.isEmpty() ? QString() : id + QStringLiteral(" \u00b7 ")) + it.title;
             p->drawText(l.header, Qt::AlignLeft | Qt::AlignVCenter, head);
+            QRect right = l.header;
             const QString addr = str(it.payload, "address");
             if (!addr.isEmpty()) {
                 p->setFont(t.monoSmall);
                 p->setPen(t.addr);
-                p->drawText(l.header, Qt::AlignRight | Qt::AlignVCenter, addr);
+                p->drawText(right, Qt::AlignRight | Qt::AlignVCenter, addr);
+                right.setRight(right.right() - QFontMetrics(t.monoSmall).horizontalAdvance(addr) - 10);
+            }
+            if (!status.isEmpty()) {
+                const QString label = status == QLatin1String("verifying") ? QStringLiteral("verifying\u2026") : status;
+                const QFontMetrics fm(t.uiSmall);
+                const QRect chip(right.right() - fm.horizontalAdvance(label) - 12, right.center().y() - fm.height() / 2 - 1,
+                                 fm.horizontalAdvance(label) + 12, fm.height() + 2);
+                roundRect(p, chip, blend(bar, t.bg2, 0.82), {}, 3);
+                p->setFont(t.uiSmall);
+                p->setPen(bar);
+                p->drawText(chip, Qt::AlignCenter, label);
             }
             drawDoc(p, docFor(it, l.doc.width()), l.doc.topLeft(), t.fg);
             return;
