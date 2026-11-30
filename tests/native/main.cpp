@@ -133,10 +133,13 @@ int main(int argc, char** argv) {
     cfg.autoContext = false;
     rk::AgentHome::prepare();
 
+    // RK_TEST_CLASS=NotebookTest,ModesTest runs only those classes (test function arguments apply to each)
+    const QStringList only = qEnvironmentVariable("RK_TEST_CLASS").split(QLatin1Char(','), Qt::SkipEmptyParts);
     int failures = 0;
     for (const rktest::Factory& f : rktest::registry()) {
         QObject* t = f();
-        failures += QTest::qExec(t, argc, argv);
+        if (only.isEmpty() || only.contains(QString::fromLatin1(t->metaObject()->className())))
+            failures += QTest::qExec(t, argc, argv);
         delete t;
     }
     mock.kill();

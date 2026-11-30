@@ -43,6 +43,9 @@ struct RikuganConfig {
     // (local) model sends text faster than any pacing, and paced text then trails behind the model.
     bool smoothStreaming = false;
     int smoothStreamingMs = 100;
+    // Each new finding is checked by a read-only agent (FindingVerifier) on verifierModel, empty: the chat's model.
+    bool verifyFindings = true;
+    QString verifierModel;
     QStringList disabledSkills;
     QString activeProfile = QStringLiteral("default");
     QJsonObject customProfiles;  // name -> AnalysisProfile object (Profile.h)

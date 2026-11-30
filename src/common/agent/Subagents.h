@@ -115,6 +115,8 @@ struct SubagentSpec {
     // a tool call of the chat (spawn_subagent, ask_database): a message the user types meanwhile ends it early,
     // returning what the agent has so far, so the chat's agent reads the message next
     bool yieldsToUser = false;
+    QString model;              // empty: the configured chat model
+    bool hostToolsOnly = false; // the host's tools only: no omc built-ins (files, shell, web)
 };
 
 struct SubagentOutcome {
@@ -126,6 +128,10 @@ struct SubagentOutcome {
 
 // Runs a subagent to completion on the calling (non-UI) thread. Cancelling `token` aborts it.
 SubagentOutcome runSubagent(ChatContext& parent, const SubagentSpec& spec, const std::shared_ptr<CancelToken>& token);
+
+// A context for agents no chat owns (the finding verifier, room answers): the database's tools under the active
+// profile, no user to ask, and a read-only phase named `purpose`, so Mutating and Script tools are refused.
+std::shared_ptr<ChatContext> serviceContext(const std::shared_ptr<DbContext>& db, const QString& purpose);
 
 // The text a preset/perk set adds to the task (prompts/agents/*).
 QString subagentAddendum(const QString& agentType, const QStringList& perks);

@@ -17,10 +17,16 @@ std::shared_ptr<DbContext> DbContext::create(std::unique_ptr<Host> host) {
     db->host->registerTools(db->registry);
     registerChatTools(db->registry);
     db->chats = std::make_unique<ChatIndex>(db->sessionsDir());
+    db->notebook = std::make_unique<Notebook>(db->sessionsDir() + QStringLiteral("/notebook.json"));
+    db->verifier = std::make_unique<FindingVerifier>(db);
     ensureDir(db->scratchDir());
     db->recordLocation();
     databases::add(db);
     return db;
+}
+
+void DbContext::stopBackgroundWork() {
+    if (verifier) verifier->stop();
 }
 
 void DbContext::recordLocation() const {

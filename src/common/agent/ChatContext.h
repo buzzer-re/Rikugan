@@ -94,6 +94,8 @@ struct ChatContext {
     std::shared_ptr<class ModeState> mode;
     // the tool call that spawned this subagent context (Agents tab), empty for chats
     QString subagentId;
+    // the finding a verifier agent checks (FindingVerifier): only it gets submit_verdict
+    QString verifyingFinding;
 
     // Observer of the chat's omc frame types (called on omc threads, must not block): the mode driver counts
     // turn_start with it to cap phases.

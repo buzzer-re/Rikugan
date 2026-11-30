@@ -1,5 +1,8 @@
 #include "common/agent/ChatTools.h"
 
+#include <algorithm>
+
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -10,8 +13,8 @@
 #include "common/agent/HostMcp.h"
 #include "common/agent/ModeState.h"
 #include "common/agent/Subagents.h"
+#include "common/config/RikuganConfig.h"
 #include "common/security/Sanitize.h"
-#include "common/tools/ToolRegistry.h"
 #include "common/util/Files.h"
 
 namespace rk {
@@ -159,46 +162,180 @@ ToolResult askDatabase(ToolCall& call) {
     return r;
 }
 
+std::optional<uint64_t> optionalAddress(ToolCall& call, const char* name) {
+    if (!call.has(name)) return std::nullopt;
+    const QJsonValue v = call.value(name);
+    qint64 a = 0;
+    if (v.isDouble()) return uint64_t(qint64(v.toDouble()));
+    if (parsePythonInt(v.toVariant().toString(), &a)) return uint64_t(a);
+    throw ToolError(QStringLiteral("'%1' is not an address: %2").arg(QLatin1String(name), v.toVariant().toString()));
+}
+
+// "- F-3 [verified 0.80] 0x401000 sub_401000: summary"
+QString findingLine(const NotebookFinding& f) {
+    QString where = f.address ? hex(*f.address) : QString();
+    if (!f.functionName.isEmpty()) where += (where.isEmpty() ? QString() : QStringLiteral(" ")) + f.functionName;
+    return QStringLiteral("- %1 [%2 %3] %4%5%6")
+        .arg(f.id, f.status, QString::number(f.confidence, 'f', 2), where, where.isEmpty() ? QString() : QStringLiteral(": "),
+             sanitize::stripInjectionMarkers(f.summary));
+}
+
+// The finding's card in the chat (TranscriptModel keeps it current from the notebook afterwards).
+void showFinding(ChatContext& chat, const NotebookFinding& f) {
+    if (!chat.ui) return;
+    QJsonObject e = f.toJson();
+    e.insert(QStringLiteral("type"), QStringLiteral("rikugan_finding"));
+    chat.ui->postUiEvent(e);
+}
+
+ToolResult findingResult(const QString& text, const NotebookFinding& f) {
+    ToolResult r = ToolResult::ok(text);
+    r.details.insert(QStringLiteral("finding"), f.toJson());  // the card comes back on replay
+    return r;
+}
+
+// The chat's database (every chat but a headless test context has one).
+DbContext& dbOf(ChatContext& chat) {
+    if (!chat.db) throw ToolError(QStringLiteral("this chat has no database"));
+    return *chat.db;
+}
+
+// Records `f` and queues its verification. Returns what the agent is told.
+QString recordFinding(ChatContext& chat, NotebookFinding f, NotebookFinding* out) {
+    f.chatId = chat.chatId;
+    bool merged = false;
+    *out = dbOf(chat).notebook->record(f, &merged);
+    const bool verify = RikuganConfig::instance().verifyFindings;
+    if (verify) dbOf(chat).verifier->enqueue(out->id);
+    showFinding(chat, *out);
+    const QString state = verify ? QStringLiteral("draft; a verifier checks it against the binary next") : QStringLiteral("draft");
+    return merged ? QStringLiteral("Updated %1, which this repeats (%2).").arg(out->id, state)
+                  : QStringLiteral("Recorded %1 (%2).").arg(out->id, state);
+}
+
+ToolResult recordFindingTool(ToolCall& call) {
+    ChatContext& chat = chatOf(call);
+    NotebookFinding f;
+    f.summary = call.str("summary").trimmed();
+    if (f.summary.isEmpty()) return ToolResult::error(QStringLiteral("Error: 'summary' is empty. Put the fact itself there."));
+    f.category = call.str("category");
+    f.address = optionalAddress(call, "address");
+    f.functionName = call.str("function_name").trimmed();
+    f.evidence = call.str("evidence").trimmed();
+    f.confidence = std::clamp(call.number("confidence"), 0.0, 1.0);
+    NotebookFinding rec;
+    const QString text = recordFinding(chat, f, &rec);
+    return findingResult(text, rec);
+}
+
+ToolResult listFindings(ToolCall& call) {
+    ChatContext& chat = chatOf(call);
+    const QList<NotebookFinding> all = dbOf(chat).notebook->list(call.str("status"), call.str("query"));
+    if (all.isEmpty()) return ToolResult::ok(QStringLiteral("No findings match."));
+    QStringList lines{QStringLiteral("Findings, newest first (id [status confidence] where: summary):")};
+    for (const NotebookFinding& f : all) {
+        lines << findingLine(f);
+        if (f.status == QLatin1String("rejected") && !f.verdictReason.isEmpty())
+            lines << QStringLiteral("  rejected because: ") + sanitize::stripInjectionMarkers(f.verdictReason);
+    }
+    return ToolResult::ok(lines.join(QLatin1Char('\n')));
+}
+
+ToolResult updateFinding(ToolCall& call) {
+    ChatContext& chat = chatOf(call);
+    const QString id = call.str("id").trimmed();
+    const bool retract = call.boolean("retract");
+    const QString reason = call.str("reason").trimmed();
+    const bool ok = dbOf(chat).notebook->update(id, [&](NotebookFinding& f) {
+        if (retract) {
+            f.status = QStringLiteral("rejected");
+            f.verdictReason = QStringLiteral("Retracted by the agent") + (reason.isEmpty() ? QString() : QStringLiteral(": ") + reason);
+            f.verdictModel.clear();
+            return;
+        }
+        if (call.has("summary") && !call.str("summary").trimmed().isEmpty()) f.summary = call.str("summary").trimmed();
+        if (call.has("evidence")) f.evidence = call.str("evidence").trimmed();
+        if (call.has("confidence")) f.confidence = std::clamp(call.number("confidence"), 0.0, 1.0);
+        f.status = QStringLiteral("draft");
+        f.verdictReason.clear();
+        f.verdictModel.clear();
+        f.verdictConfidence = 0;
+        f.verifiedAt = 0;
+    });
+    if (!ok) return ToolResult::error(QStringLiteral("Error: no finding '%1' (see list_findings).").arg(id));
+    const NotebookFinding f = *dbOf(chat).notebook->get(id);
+    if (!retract && RikuganConfig::instance().verifyFindings) dbOf(chat).verifier->enqueue(f.id);
+    showFinding(chat, f);
+    return findingResult(retract ? QStringLiteral("Retracted %1.").arg(f.id) : QStringLiteral("Updated %1 (draft again).").arg(f.id), f);
+}
+
+ToolResult submitVerdict(ToolCall& call) {
+    ChatContext& chat = chatOf(call);
+    if (chat.verifyingFinding.isEmpty()) return ToolResult::error(QStringLiteral("Error: no finding is being verified here."));
+    const QString verdict = call.str("verdict");
+    const QString reason = sanitize::stripInjectionMarkers(call.str("reason").trimmed());
+    if (reason.isEmpty()) return ToolResult::error(QStringLiteral("Error: give the reason, with what you saw in the binary."));
+    const RikuganConfig& cfg = RikuganConfig::instance();
+    const QString model = cfg.verifierModel.isEmpty() ? cfg.model : cfg.verifierModel;
+    dbOf(chat).notebook->update(chat.verifyingFinding, [&](NotebookFinding& f) {
+        f.status = verdict == QLatin1String("verified")   ? QStringLiteral("verified")
+                   : verdict == QLatin1String("rejected") ? QStringLiteral("rejected")
+                                                          : QStringLiteral("draft");
+        f.verdictReason = reason;
+        f.verdictModel = model;
+        f.verdictConfidence = std::clamp(call.number("confidence"), 0.0, 1.0);
+        f.verifiedAt = QDateTime::currentMSecsSinceEpoch();
+    });
+    return ToolResult::ok(QStringLiteral("Verdict recorded: %1.").arg(verdict));
+}
+
 ToolResult explorationReport(ToolCall& call) {
     ChatContext& chat = chatOf(call);
     if (!chat.mode) return ToolResult::error(QStringLiteral("Error: exploration_report is only available during /explore, /modify and /research."));
     if (!chat.mode->cancelledNotice.isEmpty()) return ToolResult::ok(chat.mode->cancelledNotice);
     Finding f;
     f.category = call.has("category") ? call.str("category") : QStringLiteral("general");
-    if (call.has("address")) {
-        qint64 a = 0;
-        const QJsonValue v = call.value("address");
-        if (v.isDouble()) f.address = uint64_t(qint64(v.toDouble()));
-        else if (parsePythonInt(v.toVariant().toString(), &a)) f.address = uint64_t(a);
-    }
+    f.address = optionalAddress(call, "address");
     f.summary = call.str("summary");
     f.evidence = call.has("evidence") ? call.str("evidence") : QString();
     f.relevance = call.has("relevance") ? call.str("relevance") : QStringLiteral("medium");
     chat.mode->addFinding(f);
+    const QString functionName = call.has("function_name") ? call.str("function_name") : QString();
     if (f.category == QLatin1String("function_purpose") && f.address) {
-        const QString name = call.has("function_name") ? call.str("function_name") : QStringLiteral("sub_%1").arg(*f.address, 0, 16);
+        const QString name = functionName.isEmpty() ? QStringLiteral("sub_%1").arg(*f.address, 0, 16) : functionName;
         chat.mode->addFunction(FunctionInfo{*f.address, name, f.summary, f.relevance});
     }
-    if (f.category == QLatin1String("patch_result") && f.address) {
-        auto bytes = [](const QString& h) {
-            QString s = h;
-            s.remove(QLatin1Char(' '));
-            const QByteArray b = QByteArray::fromHex(s.toLatin1());
-            return b.toHex().size() == s.size() ? b : QByteArray();
-        };
-        const QString orig = call.has("original_hex") ? call.str("original_hex") : QString();
-        const QString neu = call.has("new_hex") ? call.str("new_hex") : QString();
-        const QString ev = f.evidence.toLower();
-        chat.mode->addPatch(PatchRecord{*f.address, bytes(orig), bytes(neu), f.summary,
-                                        ev.contains(QLatin1String("verif")) || ev.contains(QLatin1String("confirm")), f.evidence});
-        if (chat.ui)
-            chat.ui->postUiEvent(QJsonObject{{"type", "rikugan_patch_applied"}, {"address", hex(*f.address)}, {"description", f.summary},
-                                             {"original_hex", orig}, {"new_hex", neu}});
+    if (f.category == QLatin1String("patch_result")) {
+        if (f.address) {
+            auto bytes = [](const QString& h) {
+                QString s = h;
+                s.remove(QLatin1Char(' '));
+                const QByteArray b = QByteArray::fromHex(s.toLatin1());
+                return b.toHex().size() == s.size() ? b : QByteArray();
+            };
+            const QString orig = call.has("original_hex") ? call.str("original_hex") : QString();
+            const QString neu = call.has("new_hex") ? call.str("new_hex") : QString();
+            const QString ev = f.evidence.toLower();
+            chat.mode->addPatch(PatchRecord{*f.address, bytes(orig), bytes(neu), f.summary,
+                                            ev.contains(QLatin1String("verif")) || ev.contains(QLatin1String("confirm")), f.evidence});
+            if (chat.ui)
+                chat.ui->postUiEvent(QJsonObject{{"type", "rikugan_patch_applied"}, {"address", hex(*f.address)}, {"description", f.summary},
+                                                 {"original_hex", orig}, {"new_hex", neu}});
+        }
+        return ToolResult::ok(QStringLiteral("Patch logged: %1").arg(f.summary));
     }
-    if (chat.ui)
-        chat.ui->postUiEvent(QJsonObject{{"type", "rikugan_finding"}, {"category", f.category}, {"summary", f.summary},
-                                         {"address", f.address ? hex(*f.address) : QString()}, {"relevance", f.relevance}});
-    return ToolResult::ok(QStringLiteral("Finding logged: [%1] %2").arg(f.category, f.summary));
+    // the mode's findings go to the database's notebook too, where they persist and are verified
+    if (f.summary.trimmed().isEmpty()) return ToolResult::error(QStringLiteral("Error: 'summary' is empty. Put the finding itself there."));
+    NotebookFinding n;
+    n.summary = f.summary.trimmed();
+    n.category = f.category;
+    n.address = f.address;
+    n.functionName = functionName.trimmed();
+    n.evidence = f.evidence.trimmed();
+    n.confidence = f.relevance == QLatin1String("high") ? 0.8 : f.relevance == QLatin1String("low") ? 0.4 : 0.6;
+    NotebookFinding rec;
+    const QString text = recordFinding(chat, n, &rec);
+    return findingResult(QStringLiteral("Finding logged: [%1] %2. %3").arg(f.category, f.summary, text), rec);
 }
 
 ToolResult researchNote(ToolCall& call) {
@@ -267,6 +404,49 @@ void registerChatTools(ToolRegistry& r) {
                    QJsonValue(QJsonValue::Null), {}, {}}},
         0, 20000, explorationReport});
     r.add(ToolSpec{
+        "record_finding", "chat",
+        "Record a fact you established about this binary in the database's findings notebook, where it persists across "
+        "chats and a separate read-only agent checks it against the binary. Record conclusions worth keeping (what a "
+        "function does, a structure's layout, a key, an IOC, a vulnerability), each tied to an address or a function, "
+        "with the evidence you saw. Not for guesses you have not looked at.",
+        {ToolParam{"summary", ToolParam::String, "The fact, in one or two sentences.", {}, {}, {}},
+         ToolParam{"category", ToolParam::String, "Kind of finding.", QStringLiteral("general"),
+                   {"function_purpose", "data_structure", "constant", "hypothesis", "string_ref", "import_usage", "vulnerability",
+                    "ioc", "behavior", "general"},
+                   {}},
+         ToolParam{"address", ToolParam::Integer, "Address it is about (hex or decimal).", QJsonValue(QJsonValue::Null), {}, {}},
+         ToolParam{"function_name", ToolParam::String, "Function it is about.", QString(), {}, {}},
+         ToolParam{"evidence", ToolParam::String,
+                   "What shows it: a decompiled line, a cross-reference, a constant, with addresses.", QString(), {}, {}},
+         ToolParam{"confidence", ToolParam::Number, "Your confidence, 0 to 1.", 0.6, {}, {}}},
+        0, 20000, recordFindingTool});
+    r.add(ToolSpec{
+        "list_findings", "chat",
+        "List the database's findings notebook, newest first, with each finding's id, status (draft, verifying, "
+        "verified, rejected) and confidence. Read it before recording, to update a finding instead of repeating it.",
+        {ToolParam{"status", ToolParam::String, "Only this status.", QString(), {"draft", "verifying", "verified", "rejected"}, {}},
+         ToolParam{"query", ToolParam::String, "Only findings matching this text (summary, function, address, evidence).", QString(), {}, {}}},
+        0, 20000, listFindings});
+    r.add(ToolSpec{
+        "update_finding", "chat",
+        "Correct a finding in the notebook (it becomes a draft and is checked again), or retract one that turned out "
+        "wrong.",
+        {ToolParam{"id", ToolParam::String, "Finding id, e.g. F-3.", {}, {}, {}},
+         ToolParam{"summary", ToolParam::String, "New summary.", QJsonValue(QJsonValue::Null), {}, {}},
+         ToolParam{"evidence", ToolParam::String, "New evidence.", QJsonValue(QJsonValue::Null), {}, {}},
+         ToolParam{"confidence", ToolParam::Number, "New confidence, 0 to 1.", QJsonValue(QJsonValue::Null), {}, {}},
+         ToolParam{"retract", ToolParam::Boolean, "Mark it wrong instead.", false, {}, {}},
+         ToolParam{"reason", ToolParam::String, "Why it is retracted.", QString(), {}, {}}},
+        0, 20000, updateFinding});
+    r.add(ToolSpec{
+        "submit_verdict", "chat",
+        "Give your verdict on the finding you were asked to check. verified: the binary shows it. rejected: the binary "
+        "contradicts it. uncertain: you could not settle it. Call it once, at the end.",
+        {ToolParam{"verdict", ToolParam::String, "Your verdict.", {}, {"verified", "rejected", "uncertain"}, {}},
+         ToolParam{"reason", ToolParam::String, "What you saw in the binary, with addresses.", {}, {}, {}},
+         ToolParam{"confidence", ToolParam::Number, "Confidence in the verdict, 0 to 1.", 0.7, {}, {}}},
+        0, 20000, submitVerdict});
+    r.add(ToolSpec{
         "research_note", "chat",
         "Write an Obsidian-compatible markdown research note to the notes/ folder. Use this to document findings during "
         "research mode. Notes should include [[wiki-links]] to cross-reference other notes, mermaid diagrams for call "
@@ -325,6 +505,9 @@ bool chatToolVisible(const ChatContext& chat, const QString& name) {
         name == QLatin1String("ask_database"))
         return chat.depth == 0 && databases::canOpenTab();
     if (name == QLatin1String("exploration_report") || name == QLatin1String("research_note")) return chat.toolShown(name);
+    // the verifier judges one finding and changes nothing else; only it gives a verdict
+    if (name == QLatin1String("submit_verdict")) return !chat.verifyingFinding.isEmpty();
+    if (name == QLatin1String("record_finding") || name == QLatin1String("update_finding")) return chat.verifyingFinding.isEmpty();
     return true;
 }
 

@@ -46,6 +46,12 @@ QString loadMemory(const QString& path) {
 
 }  // namespace
 
+QString promptPiece(const char* path) { return piece(path); }
+
+QString renderPrompt(const QString& text, std::initializer_list<std::pair<const char*, QString>> vars) {
+    return render(text, vars);
+}
+
 QStringList builtinTools(const AnalysisProfile& profile, bool subagent) {
     QStringList t{"read", "write", "edit", "ast_edit", "grep", "glob", "bash", "web_search"};
     if (!subagent) t << QStringLiteral("todo");  // omc strips todo from subagents

@@ -1,5 +1,8 @@
 #pragma once
 // The system prompt of a chat (fixed for the life of its omc session) and the per-prompt context block.
+#include <initializer_list>
+#include <utility>
+
 #include <QString>
 #include <QStringList>
 
@@ -22,5 +25,9 @@ QString buildSystemPrompt(DbContext& db, const ChatContext& chat, const QStringL
 QString contextPrefix(DbContext& db, const ChatContext& chat);
 // The user text without a leading context block (transcript replay).
 QString stripContextPrefix(const QString& text);
+
+// An embedded prompt file (prompts/...) without its trailing newline, and {{name}} substitution (prompts/MANIFEST.md).
+QString promptPiece(const char* path);
+QString renderPrompt(const QString& text, std::initializer_list<std::pair<const char*, QString>> vars);
 
 }  // namespace rk

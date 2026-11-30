@@ -163,6 +163,9 @@ Skills live in `skills/<slug>/` and are not listed here. Their frontmatter `name
   - Addendum = header + `"\n\n"` + the selected perk texts joined with `"\n\n"`.
   - Unknown keys are skipped; when none remain, there is no addendum.
 - `agents/perks/deep_decompilation.md`, `string_harvesting.md`, `import_mapping.md`, `memory_layout.md`, `hypothesis_mode.md` — one perk text each. No placeholders.
+- `agents/verify_finding.md` — the task of the findings verifier (`src/common/agent/FindingVerifier.cpp`): a read-only agent with only the host tools, max turns 12, on the `verifier_model` setting (else the chat's model). It answers with `submit_verdict`.
+  - `{{id}}`, `{{category}}`, `{{summary}}` = the finding's.
+  - `{{address}}`, `{{function}}`, `{{evidence}}` = the finding's, or `(none)`. Summary and evidence pass `stripInjectionMarkers`.
 
 ## Bulk renamer (`src/common/agent/BulkRenamer.cpp`)
 

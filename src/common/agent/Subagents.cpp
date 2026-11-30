@@ -257,20 +257,22 @@ SubagentOutcome runSubagent(ChatContext& parent, const SubagentSpec& spec, const
     child->mode = peer ? nullptr : parent.mode;
     child->subagentId = id;
     if (peer) child->setPhase(QStringLiteral("other database"), true);  // Mutating and Script tools refused
+    else if (parent.phaseReadOnly()) child->setPhase(parent.phase(), true);  // a service agent stays read-only
+    child->verifyingFinding = parent.verifyingFinding;
     for (const QString& t : spec.extraTools) child->setToolShown(t, true);
 
     const RikuganConfig& cfg = RikuganConfig::instance();
     OmcOptions o;
     o.cwd = db->scratchDir();
     o.sessionDir = parent.db->sessionsDir() + QStringLiteral("/subagents");
-    o.model = cfg.model;
+    o.model = spec.model.isEmpty() ? cfg.model : spec.model;
     o.thinking = cfg.thinking;
     o.title = QStringLiteral("subagent: ") + info.name;
     if (spec.noTools) {
         o.noTools = true;
         o.systemPrompt = buildSystemPrompt(*db, *child, {});
     } else {
-        o.builtinTools = builtinTools(child->profile, true);
+        o.builtinTools = spec.hostToolsOnly ? QStringList() : builtinTools(child->profile, true);
         o.systemPrompt = buildSystemPrompt(*db, *child, o.builtinTools);
         const auto specs = db->registry.visible(child->profile, db->host->hasDecompiler(),
                                                 [child](const QString& n) { return chatToolVisible(*child, n); });
@@ -452,6 +454,19 @@ SubagentOutcome runSubagent(ChatContext& parent, const SubagentSpec& spec, const
         for (SubagentLogEntry& e : i.log) e.running = false;
     });
     return out;
+}
+
+std::shared_ptr<ChatContext> serviceContext(const std::shared_ptr<DbContext>& db, const QString& purpose) {
+    auto c = std::make_shared<ChatContext>();
+    c->dbId = db->dbId;
+    c->db = db;
+    c->host = db->host.get();
+    c->registry = &db->registry;
+    c->cache = &db->cache;
+    c->artifactsDir = db->artifactsDir();
+    c->profile = activeProfile();
+    c->setPhase(purpose, true);
+    return c;
 }
 
 namespace {

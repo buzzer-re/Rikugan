@@ -4,6 +4,7 @@
 
 #include "common/agent/ChatSession.h"
 #include "common/agent/CommandRouter.h"
+#include "common/agent/Databases.h"
 #include "common/agent/DbContext.h"
 #include "common/ui/transcript/TranscriptModel.h"
 #include "common/util/ModuleLifetime.h"
@@ -55,6 +56,7 @@ void ChatHub::remove(const QString& dbId, const QString& chatId) {
 
 void ChatHub::closeDatabase(const QString& dbId) {
     const QHash<QString, LiveChat> gone = chats_.take(dbId);
+    if (const auto db = databases::find(dbId)) db->stopBackgroundWork();
     restored_.remove(dbId);
     current_.remove(dbId);
     // now, with their pending events: a session must not outlive its database

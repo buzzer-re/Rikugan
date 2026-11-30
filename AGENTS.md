@@ -39,7 +39,8 @@ src/common/
   host/                   Host interface (one open database), MainThreadCall, onMain()
   agent/                  DbContext, ChatIndex, ChatSession, ChatContext, ChatTools, Permissions, Subagents, ModeDriver,
                           ModeState, SystemPrompt, CommandRouter, Skills, Actions, BulkRenamer, ChatExport, HostMcp,
-                          Databases (every open database; Binary Ninja's tab opener), SessionListener
+                          Databases (every open database; Binary Ninja's tab opener), SessionListener, Notebook (a
+                          database's findings), FindingVerifier (checks each new finding with a read-only agent)
   mcp/                    McpClient (streamable HTTP, for the host's own MCP server)
   security/               Sanitize (injection markers, IOC redaction)
   config/                 RikuganConfig (~/.rikugan/config.json), Profile, Paths, ConnectionTest (a custom connection's
@@ -183,8 +184,14 @@ which waits for Binary Ninja's asynchronous `OnAfterOpenFile`).
 - `smooth_streaming` (off by default) reveals streamed text a few characters per frame, each burst within
   `smooth_streaming_ms` (default 100); off, text shows as it arrives.
 - `~/.rikugan/sessions/<db id>/` — omc session files, `chats.json` and `database.json` (host and file, so the panel
-  can reopen the database's chats while nothing is open); `~/.rikugan/scratch/<db id>/` — the session's working
-  directory (artifacts, files the agent writes).
+  can reopen the database's chats while nothing is open), `notebook.json` (the findings notebook);
+  `~/.rikugan/scratch/<db id>/` — the session's working directory (artifacts, files the agent writes).
+- Findings (`record_finding`, `list_findings`, `update_finding`; `exploration_report` in the modes records too) live
+  in the database's `Notebook`, shared by its chats. While `verify_findings` is on (default), `FindingVerifier`
+  checks each new or changed finding, one at a time, with a silent subagent that has only the host tools in a
+  read-only phase, on `verifier_model` (empty: the chat's model). Only that agent sees `submit_verdict`, which marks
+  the finding verified or rejected with its reason; no verdict leaves a draft. A verification still running when the
+  host closed is a draft again at the next load.
 - `~/.rikugan/logs/crash-log-<YYYYMMDD-HHMMSS>-<pid>.log` — crash logs (`util/CrashGuard.h`); a crash in Rikugan
   also saves `<database>.rikugan-recovered.<ext>` beside each open database. New threads call
   `crash::guardThread()` first.
@@ -303,9 +310,11 @@ Rikugan processes adversarial binaries. Their strings, names and code reach the 
 
 `ctest --test-dir build/none` runs the QtTest suite against omc's mock model (`../ohmyc/tests/e2e/mock_openai.py`)
 in a temporary home: the omc bridge, the chat core with a fake host (host tools, exclusivity, cancellation, undo,
-artifacts, transcript replay, omc's chat titles), permissions, commands, logins, sanitization, modes, the bulk
-renamer, settings, the theme, the transcript reducer, the updater (against a local release server) and the UI
-(offscreen: cards, permissions, chat switcher).
+artifacts, transcript replay, omc's chat titles), permissions, commands, logins, sanitization, modes, the findings
+notebook and its verifier, the bulk renamer, settings, the theme, the transcript reducer, the updater (against a local
+release server) and the UI (offscreen: cards, permissions, chat switcher). Mode and verifier prompts wrap the text a
+test controls, so those tests use `ScriptedMock.h` (model `modemock/m1`), which reads scripts anywhere in the message.
+`RK_TEST_CLASS=NotebookTest,ModesTest build/none/tests/native/rikugan_tests` runs only those classes.
 `build/ida/rikugan_ida_tooltest` runs every IDA tool on a real database through idalib (`/bin/ls`; Windows
 `notepad.exe` with IDA's folder on `PATH`).
 

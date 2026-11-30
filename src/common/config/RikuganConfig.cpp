@@ -68,6 +68,8 @@ RikuganConfig RikuganConfig::load() {
     boolean("silent_retry_mode", c.silentRetryMode);
     boolean("smooth_streaming", c.smoothStreaming);
     integer("smooth_streaming_ms", c.smoothStreamingMs);
+    boolean("verify_findings", c.verifyFindings);
+    str("verifier_model", c.verifierModel);
     boolean("check_for_updates", c.checkForUpdates);
     c.disabledSkills = toStrings(o.value(QStringLiteral("disabled_skills")));
     str("active_profile", c.activeProfile);
@@ -118,6 +120,8 @@ bool RikuganConfig::save() const {
         {"silent_retry_mode", c.silentRetryMode},
         {"smooth_streaming", c.smoothStreaming},
         {"smooth_streaming_ms", c.smoothStreamingMs},
+        {"verify_findings", c.verifyFindings},
+        {"verifier_model", c.verifierModel},
         {"disabled_skills", fromStrings(c.disabledSkills)},
         {"active_profile", c.activeProfile},
         {"custom_profiles", c.customProfiles},
