@@ -1,5 +1,7 @@
 #include "common/ui/console/Composer.h"
 
+#include <utility>
+
 #include <QBuffer>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -468,6 +470,25 @@ void Composer::setText(const QString& text) {
     edit_->setPlainText(text);
     edit_->moveCursor(QTextCursor::End);
     edit_->setFocus();
+}
+
+ComposerDraft Composer::takeDraft() {
+    ComposerDraft d{edit_->toPlainText(), std::exchange(images_, {}), std::exchange(thumbs_, {})};
+    edit_->clear();
+    historyPos_ = -1;
+    if (slash_) slash_->dismiss();
+    rebuildImages();
+    syncButton();
+    return d;
+}
+
+void Composer::restoreDraft(ComposerDraft draft) {
+    edit_->setPlainText(draft.text);
+    edit_->moveCursor(QTextCursor::End);
+    images_ = std::move(draft.images);
+    thumbs_ = std::move(draft.thumbs);
+    rebuildImages();
+    syncButton();
 }
 
 void Composer::focusInput() { edit_->setFocus(); }

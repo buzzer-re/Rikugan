@@ -307,6 +307,53 @@ private Q_SLOTS:
         QVERIFY2(texts(&panel, ItemKind::Text).join('\n').contains("slow done"), qPrintable(texts(&panel, ItemKind::Text).join('\n')));
     }
 
+    // unsent text and images belong to their chat: another chat or another database starts with its own
+    void unsentTextStaysWithItsChat() {
+        auto h2 = std::make_unique<UiHost>();
+        h2->dbPath = dir.path() + "/drafts.bndb";
+        const auto other = rk::DbContext::create(std::move(h2));
+        rk::PanelCore panel;
+        panel.resize(1200, 700);
+        panel.setManagerShown(true);
+        panel.show();
+        panel.setDatabase(db);
+        auto* composer = panel.findChild<rk::ui::Composer*>();
+        QVERIFY(composer);
+        clickTool(&panel, "New chat");
+        const QString a = shown(&panel)->chat()->chatId();
+        rk::ChatEntry entryA = *db->chats->find(a);  // the manager lists chats in use: a titled one
+        entryA.title = QStringLiteral("draft A chat");
+        db->chats->update(entryA);
+        composer->setText("draft for A");
+        QImage img(20, 20, QImage::Format_RGB32);
+        img.fill(Qt::blue);
+        composer->addImage(img);
+        clickTool(&panel, "New chat");
+        QVERIFY(shown(&panel)->chat()->chatId() != a);
+        QCOMPARE(composer->text(), QString());
+        QCOMPARE(composer->imageCount(), 0);
+        composer->setText("draft for B");
+        panel.setDatabase(other);
+        QCOMPARE(composer->text(), QString());
+        composer->setText("draft in the other database");
+        panel.setDatabase(db);
+        QCOMPARE(composer->text(), QStringLiteral("draft for B"));  // the chat that was showing
+        auto* list = panel.findChild<rk::ui::ChatManager*>()->findChild<rk::ui::PaletteList*>();
+        panel.findChild<rk::ui::ChatManager*>()->refresh();
+        QString key;
+        for (const rk::ui::PaletteEntry& p : list->entries())
+            if (p.key.contains(a)) key = p.key;
+        QVERIFY(!key.isEmpty());
+        Q_EMIT list->activated(key);
+        QCOMPARE(shown(&panel)->chat()->chatId(), a);
+        QCOMPARE(composer->text(), QStringLiteral("draft for A"));
+        QCOMPARE(composer->imageCount(), 1);
+        panel.setDatabase(other);
+        QCOMPARE(composer->text(), QStringLiteral("draft in the other database"));
+        panel.setDatabase(nullptr);
+        rk::ui::ChatHub::instance().closeDatabase(other->dbId);
+    }
+
     // a subagent's conversation opens like a chat (its run so far, then live), the switcher lists it under its chat,
     // and Back returns to that chat
     void subagentOpensLikeAChat() {

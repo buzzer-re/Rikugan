@@ -24,6 +24,14 @@ namespace rk::ui {
 
 class PalettePopup;
 
+// What the user typed and attached and has not sent yet: each chat keeps its own.
+struct ComposerDraft {
+    QString text;
+    QList<QJsonObject> images;
+    QList<QPixmap> thumbs;
+    bool isEmpty() const { return text.trimmed().isEmpty() && images.isEmpty(); }
+};
+
 class ComposerEdit : public QPlainTextEdit {
     Q_OBJECT
 public:
@@ -71,6 +79,9 @@ public:
     // Attaches an image to the next message (scaled to at most 2048 px, PNG or JPEG for large ones).
     void addImage(const QImage& image);
     int imageCount() const { return int(images_.size()); }
+    // The unsent text and images, leaving the composer empty; restoreDraft puts a chat's draft back.
+    ComposerDraft takeDraft();
+    void restoreDraft(ComposerDraft draft);
     void focusInput();
     QWidget* modelButton() const;
     bool slashOpen() const;

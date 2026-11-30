@@ -121,6 +121,24 @@ struct PanelCore::Impl {
     PanelCore::FileOpener opener;
     QList<RecentChat> recent;
     QString pendingDb, pendingChat;  // the recent chat being opened
+    // Unsent composer contents of the chats not shown, by draftKey(); the shown chat's is in the composer.
+    QHash<QString, ComposerDraft> drafts;
+    bool draftStashed = false;  // the composer's draft is already saved (the panel is turning to another database)
+
+    static QString draftKey(const std::shared_ptr<DbContext>& d, const QString& chat) {
+        return (d ? d->dbId : QString()) + QLatin1Char('\n') + chat;
+    }
+    QString draftKey() const { return draftKey(db, current); }
+    void stashDraft() {
+        if (std::exchange(draftStashed, true)) return;
+        ComposerDraft d = composer->takeDraft();
+        if (d.isEmpty()) drafts.remove(draftKey());
+        else drafts.insert(draftKey(), std::move(d));
+    }
+    void unstashDraft() {
+        draftStashed = false;
+        composer->restoreDraft(drafts.take(draftKey()));
+    }
 
     // a subagent's conversation shown like a chat ("Open chat"): its frames from the registry, live
     struct AgentFeed {
@@ -306,7 +324,9 @@ struct PanelCore::Impl {
     void selectChat(const QString& id) {
         if (!chats().contains(id)) return;
         closeAgentChat();
+        stashDraft();
         current = id;
+        unstashDraft();
         ChatHub::instance().setCurrent(db->dbId, id);
         const Chat& c = chats()[id];
         view->setTranscriptModel(c.model);
@@ -320,7 +340,9 @@ struct PanelCore::Impl {
 
     void showWelcome() {
         closeAgentChat();
+        stashDraft();
         current.clear();
+        unstashDraft();
         if (db) ChatHub::instance().setCurrent(db->dbId, QString());
         view->setTranscriptModel(emptyModel);
         agents->setChat(nullptr);
@@ -507,7 +529,10 @@ struct PanelCore::Impl {
         removeChatObjects(id);
         db->chats->remove(id);
         if (!entry.sessionFile.isEmpty()) QFile::remove(entry.sessionFile);
+        drafts.remove(draftKey(db, id));
         if (!wasCurrent) return;
+        composer->takeDraft();  // the deleted chat's unsent text goes with it
+        draftStashed = true;
         current.clear();
         QString next;
         qint64 best = -1;
@@ -1129,6 +1154,7 @@ PanelCore::~PanelCore() {
 
 void PanelCore::setDatabase(std::shared_ptr<DbContext> db) {
     if (db == d->db) return;
+    d->stashDraft();  // under the database's key: restoreChats shows the new one's chat and its draft
     d->detachChats();
     d->db = std::move(db);
     // an expected id the new database did not take must not reach a later file
