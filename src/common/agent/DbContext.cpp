@@ -19,6 +19,7 @@ std::shared_ptr<DbContext> DbContext::create(std::unique_ptr<Host> host) {
     db->chats = std::make_unique<ChatIndex>(db->sessionsDir());
     db->notebook = std::make_unique<Notebook>(db->sessionsDir() + QStringLiteral("/notebook.json"));
     db->verifier = std::make_unique<FindingVerifier>(db);
+    db->artifactStore = std::make_unique<ArtifactStore>(db->sessionsDir() + QStringLiteral("/artifacts"));
     ensureDir(db->scratchDir());
     db->recordLocation();
     databases::add(db);

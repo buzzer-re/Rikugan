@@ -151,7 +151,7 @@ void TranscriptModel::bind(ChatSession* chat) {
         QSet<QString> names;
         for (const ToolSpec* s : db->registry.visible(chat->context()->profile, db->host->hasDecompiler())) names.insert(s->name);
         setHostTools(names);
-        if (db->notebook) notebookConn_ = connect(db->notebook->notifier(), &NotebookNotifier::changed, this, &TranscriptModel::refreshFindings);
+        if (db->notebook) notebookConn_ = connect(db->notebook->notifier(), &ChangeNotifier::changed, this, &TranscriptModel::refreshFindings);
     }
     connect(chat, &ChatSession::frame, this, &TranscriptModel::applyFrame);
     connect(chat, &ChatSession::transcriptLoaded, this, &TranscriptModel::applyTranscript);
@@ -1321,10 +1321,11 @@ void TranscriptModel::refreshFindings(const QString& id) {
     const std::shared_ptr<DbContext> db = chat_ ? chat_->db() : nullptr;
     if (!db || !db->notebook) return;
     for (int i = 0; i < items_.size(); ++i) {
-        const TranscriptItem& t = items_.at(i);
-        if (t.kind != ItemKind::Finding || t.key.isEmpty() || (!id.isEmpty() && t.key != id)) continue;
+        // a copy: upsertFinding may append, which moves the items
+        const QString key = items_.at(i).kind == ItemKind::Finding ? items_.at(i).key : QString();
+        if (key.isEmpty() || (!id.isEmpty() && key != id)) continue;
         // a deleted finding keeps its last card
-        if (const std::optional<NotebookFinding> f = db->notebook->get(t.key)) upsertFinding(f->toJson());
+        if (const std::optional<NotebookFinding> f = db->notebook->get(key)) upsertFinding(f->toJson());
     }
 }
 

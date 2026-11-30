@@ -5,6 +5,7 @@
 
 #include <QString>
 
+#include "common/agent/ArtifactStore.h"
 #include "common/agent/ChatIndex.h"
 #include "common/agent/FindingVerifier.h"
 #include "common/agent/Notebook.h"
@@ -23,6 +24,8 @@ struct DbContext {
     // findings recorded in this database's chats, and the agent that checks each new one
     std::unique_ptr<Notebook> notebook;
     std::unique_ptr<FindingVerifier> verifier;
+    // what the agent saved for the user (reports, rules, scripts, payloads): <sessions>/<db id>/artifacts
+    std::unique_ptr<ArtifactStore> artifactStore;
     // The host's MCP tools replace Rikugan's analysis tools in this database's chats (HostMcp). Set on the UI
     // thread, read by tool visibility.
     std::atomic<bool> hostMcp{false};

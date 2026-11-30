@@ -40,7 +40,8 @@ src/common/
   agent/                  DbContext, ChatIndex, ChatSession, ChatContext, ChatTools, Permissions, Subagents, ModeDriver,
                           ModeState, SystemPrompt, CommandRouter, Skills, Actions, BulkRenamer, ChatExport, HostMcp,
                           Databases (every open database; Binary Ninja's tab opener), SessionListener, Notebook (a
-                          database's findings), FindingVerifier (checks each new finding with a read-only agent)
+                          database's findings), FindingVerifier (checks each new finding with a read-only agent),
+                          ArtifactStore (a database's saved artifacts), ChangeNotifier (the stores' UI-thread signal)
   mcp/                    McpClient (streamable HTTP, for the host's own MCP server)
   security/               Sanitize (injection markers, IOC redaction)
   config/                 RikuganConfig (~/.rikugan/config.json), Profile, Paths, ConnectionTest (a custom connection's
@@ -185,14 +186,19 @@ which waits for Binary Ninja's asynchronous `OnAfterOpenFile`).
 - `smooth_streaming` (off by default) reveals streamed text a few characters per frame, each burst within
   `smooth_streaming_ms` (default 100); off, text shows as it arrives.
 - `~/.rikugan/sessions/<db id>/` — omc session files, `chats.json` and `database.json` (host and file, so the panel
-  can reopen the database's chats while nothing is open), `notebook.json` (the findings notebook);
-  `~/.rikugan/scratch/<db id>/` — the session's working directory (artifacts, files the agent writes).
+  can reopen the database's chats while nothing is open), `notebook.json` (the findings notebook), `artifacts/`
+  (`index.json` and `items/`, the saved artifacts); `~/.rikugan/scratch/<db id>/` — the session's working directory
+  (oversized tool results, files the agent writes).
 - Findings (`record_finding`, `list_findings`, `update_finding`; `exploration_report` in the modes records too) live
   in the database's `Notebook`, shared by its chats. While `verify_findings` is on (default), `FindingVerifier`
   checks each new or changed finding, one at a time, with a silent subagent that has only the host tools in a
   read-only phase, on `verifier_model` (empty: the chat's model). Only that agent sees `submit_verdict`, which marks
   the finding verified or rejected with its reason; no verdict leaves a draft. A verification still running when the
   host closed is a draft again at the next load.
+- Artifacts (`save_artifact`, `list_artifacts`, `read_artifact`) are files the agent saved for the user, each
+  immutable, with its sha256, at most 64 MB each and 2 GB per database. `save_artifact` takes text, a file inside the
+  session's working directory (canonical paths: no `..` or symlink leads out), or bytes of the database. The index
+  names only a file inside `items/`.
 - `~/.rikugan/logs/crash-log-<YYYYMMDD-HHMMSS>-<pid>.log` — crash logs (`util/CrashGuard.h`); a crash in Rikugan
   also saves `<database>.rikugan-recovered.<ext>` beside each open database. New threads call
   `crash::guardThread()` first.

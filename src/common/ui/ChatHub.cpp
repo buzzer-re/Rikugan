@@ -76,6 +76,8 @@ void ChatHub::settingsChanged() {
 void ChatHub::closeAll() {
     const QStringList ids = chats_.keys();
     for (const QString& id : ids) closeDatabase(id);
+    // a database whose chats were all deleted may still be checking a finding
+    for (const auto& db : databases::all()) db->stopBackgroundWork();
 }
 
 }  // namespace rk::ui

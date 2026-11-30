@@ -289,6 +289,117 @@ ToolResult submitVerdict(ToolCall& call) {
     return ToolResult::ok(QStringLiteral("Verdict recorded: %1.").arg(verdict));
 }
 
+// ---- artifacts ----
+
+QString artifactLine(const SavedArtifact& a) {
+    return QStringLiteral("- %1 [%2] %3 (%4, sha256 %5)%6")
+        .arg(a.id, a.kind, a.name, humanSize(a.size), a.sha256.left(12),
+             a.description.isEmpty() ? QString() : QStringLiteral(": ") + a.description);
+}
+
+// The bytes save_artifact stores: exactly one of content, from_file (inside the session's working directory) or
+// from_address with length.
+QByteArray artifactBytes(ToolCall& call, DbContext& db, std::optional<uint64_t>* address) {
+    const int sources = int(call.has("content")) + int(call.has("from_file")) + int(call.has("from_address"));
+    if (sources != 1) throw ToolError(QStringLiteral("give exactly one of content, from_file, or from_address with length"));
+    if (call.has("content")) return call.str("content").toUtf8();
+    if (call.has("from_file")) {
+        // canonical paths on both sides: no ../ or symlink leads out of the working directory
+        const QString scratch = QFileInfo(db.scratchDir()).canonicalFilePath();
+        QString path = call.str("from_file");
+        if (QFileInfo(path).isRelative()) path = db.scratchDir() + QLatin1Char('/') + path;
+        const QFileInfo fi(path);
+        const QString real = fi.canonicalFilePath();
+        if (scratch.isEmpty() || real.isEmpty() || !fi.isFile())
+            throw ToolError(QStringLiteral("no file %1").arg(call.str("from_file")));
+        if (!real.startsWith(scratch + QLatin1Char('/')))
+            throw ToolError(QStringLiteral("from_file must be inside the working directory %1").arg(db.scratchDir()));
+        if (fi.size() > ArtifactStore::kMaxArtifact)
+            throw ToolError(QStringLiteral("%1 is larger than the 64 MB an artifact may hold").arg(call.str("from_file")));
+        bool ok = false;
+        QByteArray data = readFile(real, &ok);
+        if (!ok) throw ToolError(QStringLiteral("cannot read %1").arg(real));
+        return data;
+    }
+    const uint64_t ea = call.address("from_address");
+    if (!call.has("length")) throw ToolError(QStringLiteral("from_address needs length"));
+    const qint64 length = call.integer("length");
+    if (length <= 0 || length > ArtifactStore::kMaxArtifact)
+        throw ToolError(QStringLiteral("length must be between 1 and %1 bytes").arg(ArtifactStore::kMaxArtifact));
+    if (ea > UINT64_MAX - uint64_t(length)) throw ToolError(QStringLiteral("the range passes the end of the address space"));
+    QByteArray data = db.host->readBytes(ea, size_t(length));
+    if (data.size() != length)
+        throw ToolError(QStringLiteral("read %1 of %2 bytes at %3: the range is not all in the database")
+                            .arg(data.size()).arg(length).arg(hex(ea)));
+    if (!*address) *address = ea;
+    return data;
+}
+
+ToolResult saveArtifact(ToolCall& call) {
+    ChatContext& chat = chatOf(call);
+    DbContext& db = dbOf(chat);
+    SavedArtifact a;
+    a.name = call.str("name").trimmed();
+    a.kind = call.str("kind");
+    a.description = call.str("description").trimmed();
+    a.address = optionalAddress(call, "address");
+    for (const QJsonValue& v : call.array("finding_ids")) a.findingIds << v.toString();
+    a.chatId = chat.chatId;
+    const QByteArray data = artifactBytes(call, db, &a.address);
+    QString error;
+    const std::optional<SavedArtifact> saved = db.artifactStore->save(a, data, &error);
+    if (!saved) return ToolResult::error(QStringLiteral("Error: %1").arg(error));
+    if (chat.ui) {
+        QJsonObject e = saved->toJson();
+        e.insert(QStringLiteral("type"), QStringLiteral("rikugan_artifact"));
+        chat.ui->postUiEvent(e);
+    }
+    ToolResult r = ToolResult::ok(QStringLiteral("Saved artifact %1 %2 (%3, sha256 %4). The user sees it on the Artifacts page.")
+                                      .arg(saved->id, saved->name, humanSize(saved->size), saved->sha256.left(12)));
+    r.details.insert(QStringLiteral("artifact"), saved->toJson());
+    return r;
+}
+
+ToolResult listArtifacts(ToolCall& call) {
+    const QList<SavedArtifact> all = dbOf(chatOf(call)).artifactStore->list();
+    if (all.isEmpty()) return ToolResult::ok(QStringLiteral("No artifacts saved for this database."));
+    QStringList lines{QStringLiteral("Artifacts, newest first:")};
+    for (const SavedArtifact& a : all) lines << artifactLine(a);
+    return ToolResult::ok(lines.join(QLatin1Char('\n')));
+}
+
+ToolResult readArtifact(ToolCall& call) {
+    const QString id = call.str("id").trimmed();
+    const std::optional<SavedArtifact> a = dbOf(chatOf(call)).artifactStore->get(id);
+    if (!a) return ToolResult::error(QStringLiteral("Error: no artifact '%1' (see list_artifacts).").arg(id));
+    const qint64 offset = std::max<qint64>(0, call.integer("offset"));
+    QFile f(a->file);
+    if (!f.open(QIODevice::ReadOnly)) return ToolResult::error(QStringLiteral("Error: cannot read %1: %2").arg(a->file, f.errorString()));
+    // a sample's bytes: a page at a time
+    const QByteArray head = f.read(std::min<qint64>(f.size(), 1 << 20));
+    if (SavedArtifact::looksBinary(head)) {
+        constexpr qint64 kPage = 4096;
+        if (offset >= f.size()) return ToolResult::ok(QStringLiteral("%1 has %2 bytes; offset %3 is past the end.").arg(a->id).arg(f.size()).arg(offset));
+        if (!f.seek(offset)) return ToolResult::error(QStringLiteral("Error: cannot seek in %1").arg(a->file));
+        const QByteArray page = f.read(kPage);
+        const qint64 end = offset + page.size();
+        return ToolResult::ok(QStringLiteral("%1 %2, bytes %3-%4 of %5%6:\n%7")
+                                  .arg(a->id, a->name).arg(offset).arg(end - 1).arg(f.size())
+                                  .arg(end < f.size() ? QStringLiteral(" (next: offset %1)").arg(end) : QString(), hexDump(page, offset)));
+    }
+    // text: lines (offset counts lines here)
+    f.seek(0);
+    const QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'));
+    const qint64 limit = std::clamp<qint64>(call.integer("limit"), 1, 2000);
+    if (offset >= lines.size()) return ToolResult::ok(QStringLiteral("%1 has %2 lines; offset %3 is past the end.").arg(a->id).arg(lines.size()).arg(offset));
+    const qint64 end = std::min<qint64>(lines.size(), offset + limit);
+    QStringList out;
+    for (qint64 i = offset; i < end; ++i) out << QStringLiteral("%1\t%2").arg(i + 1).arg(lines.at(i));
+    return ToolResult::ok(QStringLiteral("%1 %2, lines %3-%4 of %5%6:\n%7")
+                              .arg(a->id, a->name).arg(offset + 1).arg(end).arg(lines.size())
+                              .arg(end < lines.size() ? QStringLiteral(" (next: offset %1)").arg(end) : QString(), out.join(QLatin1Char('\n'))));
+}
+
 ToolResult explorationReport(ToolCall& call) {
     ChatContext& chat = chatOf(call);
     if (!chat.mode) return ToolResult::error(QStringLiteral("Error: exploration_report is only available during /explore, /modify and /research."));
@@ -447,6 +558,32 @@ void registerChatTools(ToolRegistry& r) {
          ToolParam{"confidence", ToolParam::Number, "Confidence in the verdict, 0 to 1.", 0.7, {}, {}}},
         0, 20000, submitVerdict});
     r.add(ToolSpec{
+        "save_artifact", "chat",
+        "Save something you produced for the user as an artifact of this database: a report, a YARA rule, a script, an "
+        "extracted configuration, or bytes carved from the binary. The user opens, copies and exports it from the "
+        "Artifacts page. Give exactly one source: content (text you wrote), from_file (a file in your working "
+        "directory), or from_address with length (bytes of the database).",
+        {ToolParam{"name", ToolParam::String, "File name with its extension, e.g. config_decrypt.py or shadowloader.yar.", {}, {}, {}},
+         ToolParam{"kind", ToolParam::String, "What it is.", QStringLiteral("other"), {"report", "yara", "script", "config", "payload", "other"}, {}},
+         ToolParam{"content", ToolParam::String, "The text to save.", QJsonValue(QJsonValue::Null), {}, {}},
+         ToolParam{"from_file", ToolParam::String, "A file in your working directory to save.", QJsonValue(QJsonValue::Null), {}, {}},
+         ToolParam{"from_address", ToolParam::Integer, "Start of the bytes to carve (hex or decimal).", QJsonValue(QJsonValue::Null), {}, {}},
+         ToolParam{"length", ToolParam::Integer, "Number of bytes to carve from from_address.", QJsonValue(QJsonValue::Null), {}, {}},
+         ToolParam{"description", ToolParam::String, "One line about it.", QString(), {}, {}},
+         ToolParam{"address", ToolParam::Integer, "Address it relates to.", QJsonValue(QJsonValue::Null), {}, {}},
+         ToolParam{"finding_ids", ToolParam::Array, "Findings it supports, e.g. [\"F-3\"].", QJsonArray(), {}, QJsonObject{{"type", "string"}}}},
+        0, 60000, saveArtifact});
+    r.add(ToolSpec{
+        "list_artifacts", "chat", "List this database's saved artifacts, newest first, with id, kind, size and sha256.", {}, 0,
+        20000, listArtifacts});
+    r.add(ToolSpec{
+        "read_artifact", "chat",
+        "Read a saved artifact: text a page of lines at a time, bytes as a hex dump 4 KB at a time.",
+        {ToolParam{"id", ToolParam::String, "Artifact id, e.g. A-2.", {}, {}, {}},
+         ToolParam{"offset", ToolParam::Integer, "First line (text) or byte (binary), from 0.", 0, {}, {}},
+         ToolParam{"limit", ToolParam::Integer, "Lines to read (text).", 200, {}, {}}},
+        0, 20000, readArtifact});
+    r.add(ToolSpec{
         "research_note", "chat",
         "Write an Obsidian-compatible markdown research note to the notes/ folder. Use this to document findings during "
         "research mode. Notes should include [[wiki-links]] to cross-reference other notes, mermaid diagrams for call "
@@ -507,7 +644,8 @@ bool chatToolVisible(const ChatContext& chat, const QString& name) {
     if (name == QLatin1String("exploration_report") || name == QLatin1String("research_note")) return chat.toolShown(name);
     // the verifier judges one finding and changes nothing else; only it gives a verdict
     if (name == QLatin1String("submit_verdict")) return !chat.verifyingFinding.isEmpty();
-    if (name == QLatin1String("record_finding") || name == QLatin1String("update_finding")) return chat.verifyingFinding.isEmpty();
+    if (name == QLatin1String("record_finding") || name == QLatin1String("update_finding") || name == QLatin1String("save_artifact"))
+        return chat.verifyingFinding.isEmpty();
     return true;
 }
 

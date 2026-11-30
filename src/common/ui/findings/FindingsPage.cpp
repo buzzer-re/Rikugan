@@ -178,7 +178,7 @@ void FindingsPage::setDatabase(std::shared_ptr<DbContext> db) {
     if (db == db_) return;
     disconnect(notebookConn_);
     db_ = std::move(db);
-    if (db_ && db_->notebook) notebookConn_ = connect(db_->notebook->notifier(), &NotebookNotifier::changed, this, &FindingsPage::refresh);
+    if (db_ && db_->notebook) notebookConn_ = connect(db_->notebook->notifier(), &ChangeNotifier::changed, this, &FindingsPage::refresh);
     refresh();
 }
 

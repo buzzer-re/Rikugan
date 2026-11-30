@@ -8,10 +8,11 @@
 
 #include <QJsonObject>
 #include <QList>
-#include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
+
+#include "common/agent/ChangeNotifier.h"
 
 namespace rk {
 
@@ -34,15 +35,6 @@ struct NotebookFinding {
     static NotebookFinding fromJson(const QJsonObject& o);
 };
 
-// Lives on the UI thread: changed(id) after every change ("" when several changed at once).
-class NotebookNotifier : public QObject {
-    Q_OBJECT
-public:
-    using QObject::QObject;
-Q_SIGNALS:
-    void changed(const QString& id);
-};
-
 class Notebook {
 public:
     // Reads `path` when it exists. An unreadable file is moved aside (notebook.json.bad-<time>) and the notebook
@@ -63,7 +55,7 @@ public:
     bool update(const QString& id, const std::function<void(NotebookFinding&)>& fn);
     bool remove(const QString& id);
 
-    NotebookNotifier* notifier() const { return notifier_.data(); }
+    ChangeNotifier* notifier() const { return notifier_.data(); }
     QString path() const { return path_; }
 
 private:
@@ -74,7 +66,7 @@ private:
     mutable std::mutex mu_;
     QList<NotebookFinding> findings_;  // oldest first
     int nextId_ = 1;
-    QPointer<NotebookNotifier> notifier_;
+    QPointer<ChangeNotifier> notifier_;
 };
 
 }  // namespace rk

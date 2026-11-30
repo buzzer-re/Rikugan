@@ -6,7 +6,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMetaObject>
-#include <QThread>
 
 #include "common/tools/Tool.h"
 #include "common/util/Files.h"
@@ -69,7 +68,7 @@ NotebookFinding NotebookFinding::fromJson(const QJsonObject& o) {
 }
 
 Notebook::Notebook(QString path) : path_(std::move(path)) {
-    notifier_ = new NotebookNotifier(uiAnchor());
+    notifier_ = ChangeNotifier::create();
     if (!QFileInfo::exists(path_)) return;
     bool ok = false;
     const QByteArray data = readFile(path_, &ok);
@@ -94,13 +93,7 @@ Notebook::Notebook(QString path) : path_(std::move(path)) {
     }
 }
 
-Notebook::~Notebook() {
-    // the database closes on the UI thread, the notifier's; a deleteLater here could run inside Qt's own teardown
-    // (the last reference dropped while QApplication clears its posted events) and wait on the lock Qt holds
-    if (!notifier_) return;
-    if (notifier_->thread() == QThread::currentThread()) delete notifier_.data();
-    else notifier_->deleteLater();
-}
+Notebook::~Notebook() { ChangeNotifier::dispose(notifier_); }
 
 void Notebook::saveLocked() {
     QJsonArray arr;
@@ -112,12 +105,7 @@ void Notebook::saveLocked() {
         log(QStringLiteral("Rikugan: cannot save the notebook %1: %2").arg(path_, error));
 }
 
-void Notebook::notify(const QString& id) {
-    QPointer<NotebookNotifier> n = notifier_;
-    QMetaObject::invokeMethod(uiAnchor(), [n, id] {
-        if (n) Q_EMIT n->changed(id);
-    }, Qt::QueuedConnection);
-}
+void Notebook::notify(const QString& id) { ChangeNotifier::post(notifier_, id); }
 
 NotebookFinding Notebook::record(NotebookFinding f, bool* merged) {
     NotebookFinding out;
