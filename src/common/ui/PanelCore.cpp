@@ -452,18 +452,21 @@ struct PanelCore::Impl {
     }
 
     // ---- actions ----
-    void submit(const QString& raw, const QJsonArray& images = {}) {
+    void submit(const QString& raw, const QJsonArray& images = {}, const QList<Attachment>& attachments = {}) {
         const QString text = raw.trimmed();
-        if ((text.isEmpty() && images.isEmpty()) || !db) return;
-        // a subagent's conversation is open: the text steers that agent (it reads it at its next step)
+        if ((text.isEmpty() && images.isEmpty() && attachments.isEmpty()) || !db) return;
+        // a subagent's conversation is open: the text steers that agent (it reads it at its next step); files stay
+        // for the next message
         if (!agentId.isEmpty()) {
             if (!SubagentRegistry::instance().steer(agentId, text)) composer->setText(raw);
+            composer->addAttachments(attachments);
             return;
         }
-        // nothing can answer yet: connect a model first, the text stays in the composer
+        // nothing can answer yet: connect a model first, the text and files stay in the composer
         if (needsSetup() && !text.startsWith(QLatin1Char('/'))) {
             showSetup();
             composer->setText(raw);
+            composer->addAttachments(attachments);
             return;
         }
         ChatSession* c = chat();
@@ -472,18 +475,19 @@ struct PanelCore::Impl {
         TranscriptModel* m = model();
         if (m->awaitingButtons()) return;  // plan / save / option questions are answered with their buttons
         // a question without options takes the text as its answer
-        for (int r = m->rowCount() - 1; r >= 0; --r) {
+        for (int r = m->rowCount() - 1; r >= 0 && !text.isEmpty(); --r) {
             const TranscriptItem& it = m->at(r);
             if (it.kind == ItemKind::Question && !it.resolved && it.payload.value(QLatin1String("options")).toArray().isEmpty()) {
                 c->answerQuestion(it.requestId, UserAnswer{false, text});
                 m->resolveCard(r, text);
+                composer->addAttachments(attachments);  // an answer carries no files: they wait for the next message
                 return;
             }
         }
         // omc echoes no command but a skill (whose echo replaces this row): show what was typed (a busy chat shows it
         // queued)
         if (text.startsWith(QLatin1Char('/')) && !c->busy()) m->addLocalUser(text);
-        CommandRouter::submit(*c, text, images);
+        CommandRouter::submit(*c, text, images, attachments);
         view->scrollToEnd();
     }
 
@@ -1108,7 +1112,22 @@ void PanelCore::Impl::build() {
         });
     }
 
-    QObject::connect(composer, &Composer::submitted, q, [this](const QString& t, const QJsonArray& images) { submit(t, images); });
+    QObject::connect(composer, &Composer::submitted, q,
+                     [this](const QString& t, const QJsonArray& images, const QList<Attachment>& files) { submit(t, images, files); });
+    // what "@" offers: read from the host on the UI thread (its main thread) when the list opens
+    composer->setMentionSource([this] {
+        MentionContext m;
+        if (!db) return m;
+        m.database = true;
+        m.address = db->host->currentAddress();
+        m.functionName = db->host->currentFunctionLabel();
+        m.selection = db->host->currentSelection();
+        m.decompiler = db->host->hasDecompiler();
+        constexpr int kListed = 30;
+        for (const NotebookFinding& f : db->notebook->list().mid(0, kListed)) m.findings.append({f.id, f.summary});
+        for (const SavedArtifact& a : db->artifactStore->list().mid(0, kListed)) m.artifacts.append({a.id, a.name});
+        return m;
+    });
     QObject::connect(composer, &Composer::stopRequested, q, [this] { stop(); });
     QObject::connect(composer, &Composer::modelPickerRequested, q, [this] {
         if (picker->isVisible()) picker->dismiss();

@@ -135,11 +135,28 @@ QString contextPrefix(DbContext& db, const ChatContext& chat) {
 }
 
 QString stripContextPrefix(const QString& text) {
-    static const QRegularExpression re(QStringLiteral("^<rikugan_context>\\n.*?</rikugan_context>\\n\\n"),
-                                       QRegularExpression::DotMatchesEverythingOption);
+    // any run of the blocks Rikugan puts in front of the typed text, in any order
+    static const QRegularExpression re(
+        QStringLiteral("^<(rikugan_context|rikugan_mentions|rikugan_attachments)>\\n.*?</\\1>\\n\\n"),
+        QRegularExpression::DotMatchesEverythingOption);
     QString t = text;
-    t.remove(re);
+    for (QRegularExpressionMatch m = re.match(t); m.hasMatch(); m = re.match(t)) t.remove(0, m.capturedLength(0));
     return t;
+}
+
+QStringList attachedFileNames(const QString& text) {
+    static const QRegularExpression block(QStringLiteral("<rikugan_attachments>\\n(.*?)</rikugan_attachments>\\n\\n"),
+                                          QRegularExpression::DotMatchesEverythingOption);
+    // only lines of files that went along: those carry their sha256 (a missing file's line does not)
+    static const QRegularExpression line(QStringLiteral("^- (.+?) \\(\\d[\\d.]* (?:B|KB|MB), sha256 [0-9a-f]{64}\\):"),
+                                         QRegularExpression::MultilineOption);
+    const QString prefix = text.left(text.size() - stripContextPrefix(text).size());
+    QStringList names;
+    const QRegularExpressionMatch b = block.match(prefix);
+    if (!b.hasMatch()) return names;
+    auto it = line.globalMatch(b.captured(1));
+    while (it.hasNext()) names << it.next().captured(1);
+    return names;
 }
 
 }  // namespace rk

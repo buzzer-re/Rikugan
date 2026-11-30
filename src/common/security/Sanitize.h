@@ -18,6 +18,8 @@ QString sanitizeMemory(const QString& text);
 QString sanitizeBinaryContext(const QString& text, const QString& contextType = QStringLiteral("binary_data"));
 // Escapes text for an XML-like attribute value.
 QString escapeAttr(const QString& text);
+// "</tag>" (any case and spacing) becomes "[/tag]": data put inside <tag>…</tag> cannot end the block early.
+QString neutralizeTag(const QString& text, const QString& tag);
 // IOC redaction for the active profile: `filters` is category -> on, `customRules` the
 // profile's [{name, pattern, replacement}].
 QString stripIocs(const QString& text, const QMap<QString, bool>& filters, const QJsonArray& customRules);

@@ -12,6 +12,7 @@
 #include <QObject>
 #include <QStringList>
 
+#include "common/agent/Attachments.h"
 #include "common/agent/ChatContext.h"
 #include "common/agent/ChatIndex.h"
 
@@ -53,9 +54,11 @@ public:
     void settingsChanged();
 
     // A prompt for the model (the per-prompt context block is added here). Queued while busy.
-    // `images`: omc image blocks ({type: image, data, mimeType}) sent with the text. A message that waits in the queue
-    // keeps its images until it goes out.
-    void sendPrompt(const QString& text, const QJsonArray& images = {});
+    // `images`: omc image blocks ({type: image, data, mimeType}) sent with the text. `attachments`: files copied into
+    // the working directory and listed in front of the text (Attachments.h); @-mentions are expanded then too
+    // (Mentions.h). Both happen on the worker, so a message with either waits for a busy run to end instead of
+    // steering it. A message that waits in the queue keeps its images and files until it goes out.
+    void sendPrompt(const QString& text, const QJsonArray& images = {}, const QList<Attachment>& attachments = {});
     // Runs `job` on the session worker as one busy unit (modes, /compact ...); `done` runs on the UI thread.
     void runJob(std::function<void(OmcSession&)> job, std::function<void()> done = {});
     // Same, with a token that stop() cancels (modes pass it to cards and subagents).
@@ -127,7 +130,8 @@ private:
     std::shared_ptr<OmcSession> session_;
     QStringList queue_;
     QStringList steering_;
-    QList<QPair<QString, QJsonArray>> queuedImages_;  // the images of queued / steered messages, by text  // steered into omc, not taken by the agent yet (queue_update tells)
+    QList<QPair<QString, QJsonArray>> queuedImages_;  // the images of queued / steered messages, by text
+    QList<QPair<QString, QList<Attachment>>> queuedAttachments_;  // the files of queued messages, by text
     std::function<void(const QString&)> commandRunner_;
     bool busy_ = false;
     bool transcriptPending_ = false;

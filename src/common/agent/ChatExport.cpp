@@ -90,7 +90,14 @@ std::optional<QString> typedUserText(const QJsonObject& m) {
         // every other custom message is omc's (replayed ones carry sourceRole "custom"), as are shell/hook output
         // and file mentions
         if (!customType.isEmpty() || !str("sourceRole").isEmpty()) return std::nullopt;
-        text = stripContextPrefix(contentText(m.value(QLatin1String("content"))));
+        const QString content = contentText(m.value(QLatin1String("content")));
+        text = stripContextPrefix(content);
+        // the files that went with it, by name (their copies are in the working directory)
+        const QStringList files = attachedFileNames(content);
+        if (!files.isEmpty()) {
+            const QString note = QStringLiteral("[attached: %1]").arg(files.join(QStringLiteral(", ")));
+            text = text.trimmed().isEmpty() ? note : text + QLatin1Char('\n') + note;
+        }
         if (text.trimmed().startsWith(QLatin1String("[SYSTEM]"))) return std::nullopt;
     }
     int images = 0;

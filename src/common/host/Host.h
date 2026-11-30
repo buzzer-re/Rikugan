@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 #include <QByteArray>
 #include <QString>
@@ -56,6 +57,9 @@ public:
     virtual QString databaseInstanceId() = 0;
     virtual std::optional<uint64_t> currentAddress() const = 0;
     virtual QString currentFunctionLabel() const = 0;
+    // The range selected in the host's view of this database, [start, end); none when nothing is selected. Reads it
+    // on the main thread (any caller).
+    virtual std::optional<std::pair<uint64_t, uint64_t>> currentSelection() const { return std::nullopt; }
     virtual void navigate(uint64_t ea) = 0;
     // Runs `fn` on the host's main thread and waits; returns false (without running it, or abandoning the wait)
     // when Rikugan is shutting down. Never call while holding a lock the main thread may need.

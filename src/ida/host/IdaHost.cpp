@@ -103,6 +103,19 @@ QString IdaHost::currentFunctionLabel() const {
     });
 }
 
+std::optional<std::pair<uint64_t, uint64_t>> IdaHost::currentSelection() const {
+    using Range = std::optional<std::pair<uint64_t, uint64_t>>;
+    auto* self = const_cast<IdaHost*>(this);
+    return mainOr(*self, MainAccess::Read, Range(), []() -> Range {
+        // the last disassembly or pseudocode view the user worked in (the dock with the composer is not a viewer)
+        TWidget* viewer = get_current_viewer();
+        ea_t start = BADADDR, end = BADADDR;
+        if (!viewer || !read_range_selection(viewer, &start, &end) || start == BADADDR || end == BADADDR || end <= start)
+            return std::nullopt;
+        return std::make_pair(uint64_t(start), uint64_t(end));
+    });
+}
+
 void IdaHost::navigate(uint64_t ea) {
     mainOr(*this, MainAccess::Read, false, [ea] { return jumpto(ea_t(ea)); });
 }

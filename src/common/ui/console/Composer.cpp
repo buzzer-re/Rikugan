@@ -3,16 +3,23 @@
 #include <utility>
 
 #include <QBuffer>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMimeData>
 #include <QUrl>
+#include <QPointer>
+#include <QRegularExpression>
+#include <QSyntaxHighlighter>
 #include <QTextBlock>
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include "common/agent/ArtifactStore.h"
+#include "common/agent/Mentions.h"
+#include "common/tools/Tool.h"
 #include "common/ui/Theme.h"
 #include "common/ui/console/Palette.h"
 
@@ -92,6 +99,37 @@ QList<QImage> imagesFromUrls(const QMimeData* m) {
     return out;
 }
 
+// the other local files of a drop or paste: attachments
+QStringList filesFromUrls(const QMimeData* m) {
+    QStringList out;
+    if (!m->hasUrls()) return out;
+    for (const QUrl& u : m->urls()) {
+        if (!u.isLocalFile()) continue;
+        const QString path = u.toLocalFile();
+        if (QFileInfo(path).isFile() && QImage(path).isNull()) out << path;
+    }
+    return out;
+}
+
+// @-mention tokens as pills
+class MentionHighlighter : public QSyntaxHighlighter {
+public:
+    using QSyntaxHighlighter::QSyntaxHighlighter;
+
+protected:
+    void highlightBlock(const QString& text) override {
+        const Theme& t = theme();
+        QTextCharFormat f;
+        f.setBackground(t.accentSoft2);
+        f.setForeground(t.accent);
+        auto it = rk::mentionPattern().globalMatch(text);
+        while (it.hasNext()) {
+            const QRegularExpressionMatch m = it.next();
+            setFormat(int(m.capturedStart(0)), int(m.capturedLength(0)), f);
+        }
+    }
+};
+
 bool isPanelKey(const QKeyEvent* k) {
     if ((k->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier)) != Qt::ControlModifier) return false;
     return k->key() == Qt::Key_K || k->key() == Qt::Key_M || k->key() == Qt::Key_J || k->key() == Qt::Key_N;
@@ -99,7 +137,8 @@ bool isPanelKey(const QKeyEvent* k) {
 }  // namespace
 
 bool ComposerEdit::canInsertFromMimeData(const QMimeData* source) const {
-    return source->hasImage() || !imagesFromUrls(source).isEmpty() || QPlainTextEdit::canInsertFromMimeData(source);
+    return source->hasImage() || !imagesFromUrls(source).isEmpty() || !filesFromUrls(source).isEmpty() ||
+           QPlainTextEdit::canInsertFromMimeData(source);
 }
 
 void ComposerEdit::insertFromMimeData(const QMimeData* source) {
@@ -110,9 +149,11 @@ void ComposerEdit::insertFromMimeData(const QMimeData* source) {
             return;
         }
     }
-    const QList<QImage> files = imagesFromUrls(source);
-    if (!files.isEmpty()) {
-        for (const QImage& img : files) Q_EMIT imagePasted(img);
+    const QList<QImage> images = imagesFromUrls(source);
+    const QStringList files = filesFromUrls(source);
+    if (!images.isEmpty() || !files.isEmpty()) {
+        for (const QImage& img : images) Q_EMIT imagePasted(img);
+        if (!files.isEmpty()) Q_EMIT filesPasted(files);
         return;
     }
     QPlainTextEdit::insertFromMimeData(source);
@@ -154,6 +195,22 @@ void ComposerEdit::keyPressEvent(QKeyEvent* e) {
         Q_EMIT historyKey(1, &handled);
         if (handled) return;
     }
+    // Backspace right after an inserted mention (one with its target) takes the whole token
+    if (key == Qt::Key_Backspace && e->modifiers() == Qt::NoModifier && !textCursor().hasSelection()) {
+        QTextCursor c = textCursor();
+        const QString block = c.block().text();
+        const int pos = c.positionInBlock();
+        auto it = rk::mentionPattern().globalMatch(block);
+        while (it.hasNext()) {
+            const QRegularExpressionMatch m = it.next();
+            if (m.capturedEnd(0) != pos || m.capturedLength(2) == 0) continue;
+            c.setPosition(c.block().position() + int(m.capturedStart(0)));
+            c.setPosition(c.block().position() + pos, QTextCursor::KeepAnchor);
+            c.removeSelectedText();
+            setTextCursor(c);
+            return;
+        }
+    }
     QPlainTextEdit::keyPressEvent(e);
 }
 
@@ -178,8 +235,17 @@ Composer::Composer(QWidget* parent) : QFrame(parent) {
     imageRow_ = new QHBoxLayout;
     imageRow_->setSpacing(6);
     boxLayout->addLayout(imageRow_);
+    attachRow_ = new QHBoxLayout;
+    attachRow_->setSpacing(4);
+    boxLayout->addLayout(attachRow_);
+    attachNote_ = new QLabel(box_);
+    attachNote_->setObjectName(QStringLiteral("rk_attach_note"));
+    attachNote_->setWordWrap(true);
+    attachNote_->hide();
+    boxLayout->addWidget(attachNote_);
     edit_ = new ComposerEdit(box_);
     boxLayout->addWidget(edit_);
+    new MentionHighlighter(edit_->document());
 
     auto* row = new QHBoxLayout;
     row->setSpacing(6);
@@ -189,6 +255,13 @@ Composer::Composer(QWidget* parent) : QFrame(parent) {
     model_->setToolButtonStyle(Qt::ToolButtonTextOnly);
     model_->setToolTip(tr("Model and thinking (Ctrl+M)"));
     row->addWidget(model_);
+    clip_ = new QToolButton(box_);
+    clip_->setObjectName(QStringLiteral("rk_attach"));
+    clip_->setCursor(Qt::PointingHandCursor);
+    clip_->setAutoRaise(true);
+    clip_->setText(QStringLiteral("\U0001F4CE"));
+    clip_->setToolTip(tr("Attach files to the next message (or drop them here)"));
+    row->addWidget(clip_);
     mode_ = new QToolButton(box_);
     mode_->hide();
     row->addWidget(mode_);
@@ -207,11 +280,19 @@ Composer::Composer(QWidget* parent) : QFrame(parent) {
     connect(edit_, &ComposerEdit::submit, this, &Composer::send);
     connect(edit_, &QPlainTextEdit::textChanged, this, [this] {
         updateSlash();
+        updateMention();
         syncButton();
     });
+    connect(edit_, &QPlainTextEdit::cursorPositionChanged, this, &Composer::updateMention);
     // the "/" list takes its keys first (one handler: a second would move it twice); Esc stops a running turn
     connect(edit_, &ComposerEdit::paletteKey, this, [this](int key, bool* handled) {
-        if (slash_ && slash_->isVisible()) *handled = slash_->handleKey(key);
+        if (slash_ && slash_->isVisible()) {
+            *handled = slash_->handleKey(key);
+        } else if (mention_ && mention_->isVisible()) {
+            *handled = mention_->handleKey(key);
+            // Enter on a greyed mention takes nothing, and must not send the message either
+            if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Tab) *handled = true;
+        }
         if (!*handled && key == Qt::Key_Escape && running_) {
             *handled = true;
             Q_EMIT stopRequested();
@@ -219,6 +300,8 @@ Composer::Composer(QWidget* parent) : QFrame(parent) {
     });
     connect(edit_, &ComposerEdit::panelKey, this, &Composer::panelKey);
     connect(edit_, &ComposerEdit::imagePasted, this, &Composer::addImage);
+    connect(edit_, &ComposerEdit::filesPasted, this, &Composer::addFiles);
+    connect(clip_, &QToolButton::clicked, this, &Composer::pickFiles);
     connect(edit_, &ComposerEdit::historyKey, this, [this](int delta, bool* handled) {
         if (history_.isEmpty()) return;
         if (delta < 0 && historyPos_ < 0 && !edit_->toPlainText().isEmpty()) return;  // never lose a draft
@@ -231,7 +314,7 @@ Composer::Composer(QWidget* parent) : QFrame(parent) {
         edit_->moveCursor(QTextCursor::End);
     });
     connect(send_, &QToolButton::clicked, this, [this] {
-        if (running_ && edit_->toPlainText().trimmed().isEmpty() && images_.isEmpty()) Q_EMIT stopRequested();
+        if (running_ && edit_->toPlainText().trimmed().isEmpty() && images_.isEmpty() && attachments_.isEmpty()) Q_EMIT stopRequested();
         else send();
     });
     connect(model_, &QToolButton::clicked, this, &Composer::modelPickerRequested);
@@ -245,6 +328,10 @@ void Composer::setPopupArea(QWidget* area) {
     slash_ = new PalettePopup(area, false);
     slash_->list()->setMaxRows(9);
     connect(slash_->list(), &PaletteList::activated, this, &Composer::acceptCommand);
+    mention_ = new PalettePopup(area, false);
+    mention_->list()->setMaxRows(9);
+    connect(mention_->list(), &PaletteList::activated, this, &Composer::acceptMention);
+    connect(mention_, &PalettePopup::dismissed, this, [this] { mentionAt_ = -1; });
 }
 
 void Composer::setCommands(const QList<CommandInfo>& commands) {
@@ -263,6 +350,97 @@ void Composer::setCommands(const QList<CommandInfo>& commands) {
         entries << e;
     }
     slash_->list()->setEntries(entries);
+}
+
+void Composer::setMentionSource(std::function<MentionContext()> source) { mentionSource_ = std::move(source); }
+
+bool Composer::mentionOpen() const { return mention_ && mention_->isVisible(); }
+
+// "@" at a word start, and what follows it up to the cursor, filters the mentions. The list is built when it opens
+// (that reads the host: the cursor, the selection) and only filtered while the user types on.
+void Composer::updateMention() {
+    if (!mention_) return;
+    const QTextCursor c = edit_->textCursor();
+    const QString before = c.block().text().left(c.positionInBlock());
+    static const QRegularExpression open(QStringLiteral(R"((?:^|[\s(\[{,;])@([\w-]*)$)"));
+    const QRegularExpressionMatch m = open.match(before);
+    if (!m.hasMatch() || !enabled_ || !mentionSource_ || c.hasSelection() || edit_->toPlainText().startsWith(QLatin1Char('/'))) {
+        if (mention_->isVisible()) mention_->dismiss();
+        mentionAt_ = -1;
+        return;
+    }
+    const int at = c.block().position() + int(m.capturedStart(1)) - 1;  // the "@"
+    if (at != mentionAt_ || !mention_->isVisible()) {
+        const MentionContext ctx = mentionSource_();
+        if (!ctx.database) return;
+        QList<PaletteEntry> entries;
+        const QString here = ctx.address ? hex(*ctx.address) : QString();
+        for (const rk::MentionKind& k : rk::mentionKinds()) {
+            if (k.key == QLatin1String("finding") || k.key == QLatin1String("artifact")) continue;
+            PaletteEntry e;
+            e.section = tr("Context");
+            e.glyph = QStringLiteral("@");
+            e.title = k.label;
+            e.search = k.key;
+            if (k.key == QLatin1String("selection")) {
+                e.enabled = bool(ctx.selection);
+                e.key = ctx.selection ? QStringLiteral("selection:%1-%2").arg(hex(ctx.selection->first), hex(ctx.selection->second)) : QString();
+                e.detail = ctx.selection ? e.key.mid(10) : tr("nothing is selected");
+            } else {
+                e.enabled = !here.isEmpty() && (!k.needsDecompiler || ctx.decompiler);
+                e.key = k.key + QLatin1Char(':') + here;
+                e.detail = here.isEmpty() ? tr("no cursor in this database")
+                           : !e.enabled  ? tr("no decompiler")
+                                         : (ctx.functionName.isEmpty() ? here : ctx.functionName + QStringLiteral("  ") + here);
+            }
+            entries << e;
+        }
+        for (const auto& [id, summary] : ctx.findings) {
+            PaletteEntry e;
+            e.section = tr("Findings");
+            e.glyph = QStringLiteral("\u25C6");
+            e.key = QStringLiteral("finding:") + id;
+            e.title = id;
+            e.detail = summary.simplified().left(90);
+            e.search = QStringLiteral("finding ") + summary;
+            entries << e;
+        }
+        for (const auto& [id, name] : ctx.artifacts) {
+            PaletteEntry e;
+            e.section = tr("Artifacts");
+            e.glyph = QStringLiteral("\u25A4");
+            e.key = QStringLiteral("artifact:") + id;
+            e.title = id;
+            e.detail = name;
+            e.search = QStringLiteral("artifact ") + name;
+            entries << e;
+        }
+        mention_->list()->setEntries(entries);
+        mentionAt_ = at;
+    }
+    mention_->list()->setQuery(m.captured(1));
+    if (mention_->list()->visibleCount() == 0) {
+        mention_->dismiss();
+        return;
+    }
+    mention_->popupAt(this, true);
+    edit_->setFocus();
+}
+
+// The "@query" becomes the token "@kind:target " (bound now: the message means what the user saw).
+void Composer::acceptMention(const QString& key) {
+    const int at = mentionAt_;
+    mention_->dismiss();
+    if (key.isEmpty()) return;  // a greyed entry
+    QTextCursor c = edit_->textCursor();
+    const QTextDocument* doc = edit_->document();
+    // the "@" must still be where it was, before the cursor, in the same block
+    if (at < 0 || at >= c.position() || doc->characterAt(at) != QLatin1Char('@') || doc->findBlock(at) != c.block()) return;
+    c.setPosition(at);
+    c.setPosition(edit_->textCursor().position(), QTextCursor::KeepAnchor);
+    c.insertText(QLatin1Char('@') + key + QLatin1Char(' '));
+    edit_->setTextCursor(c);
+    edit_->setFocus();
 }
 
 void Composer::updateSlash() {
@@ -295,7 +473,7 @@ void Composer::acceptCommand(const QString& key) {
         return;
     }
     edit_->clear();
-    Q_EMIT submitted(QStringLiteral("/") + key, {});
+    Q_EMIT submitted(QStringLiteral("/") + key, {}, {});
 }
 
 bool Composer::slashOpen() const { return slash_ && slash_->isVisible(); }
@@ -303,22 +481,108 @@ bool Composer::slashOpen() const { return slash_ && slash_->isVisible(); }
 void Composer::send() {
     if (!enabled_) return;
     const QString text = edit_->toPlainText().trimmed();
-    // images go with a message; a command leaves them for the next one
+    // images and files go with a message; a command leaves them for the next one
     const bool command = text.startsWith(QLatin1Char('/'));
-    if (text.isEmpty() && (images_.isEmpty() || command)) return;
+    if (text.isEmpty() && ((images_.isEmpty() && attachments_.isEmpty()) || command)) return;
     QJsonArray images;
+    QList<Attachment> files;
     if (!command) {
         for (const QJsonObject& i : std::as_const(images_)) images.append(i);
         images_.clear();
         thumbs_.clear();
         rebuildImages();
+        files = std::exchange(attachments_, {});
+        attachNote_->hide();
+        rebuildAttachments();
     }
     if (!text.isEmpty() && (history_.isEmpty() || history_.last() != text)) history_ << text;
     while (history_.size() > kHistory) history_.removeFirst();
     historyPos_ = -1;
     edit_->clear();
     if (slash_) slash_->dismiss();
-    Q_EMIT submitted(text, images);
+    if (mention_) mention_->dismiss();
+    Q_EMIT submitted(text, images, files);
+}
+
+void Composer::addFiles(const QStringList& paths) {
+    if (!enabled_) return;
+    QStringList refused;
+    for (const QString& p : paths) {
+        const QFileInfo fi(p);
+        if (!fi.isFile()) continue;
+        const Attachment a{fi.fileName(), fi.absoluteFilePath(), fi.size()};
+        if (attachments_.contains(a)) continue;
+        const QString problem = attachmentProblem(attachments_, a);
+        if (!problem.isEmpty()) {
+            refused << problem;
+            continue;
+        }
+        attachments_ << a;
+    }
+    attachNote_->setText(refused.isEmpty() ? QString() : tr("Not attached: %1").arg(refused.join(QStringLiteral("; "))));
+    attachNote_->setVisible(!refused.isEmpty());
+    rebuildAttachments();
+    syncButton();
+    edit_->setFocus();
+}
+
+void Composer::addAttachments(const QList<Attachment>& files) {
+    for (const Attachment& a : files)
+        if (!attachments_.contains(a)) attachments_ << a;
+    rebuildAttachments();
+    syncButton();
+}
+
+void Composer::pickFiles() {
+    // the dialog runs its own event loop: the composer may be gone when it returns
+    const QPointer<Composer> self(this);
+    const QStringList paths = QFileDialog::getOpenFileNames(this, tr("Attach files"));
+    if (self && !paths.isEmpty()) addFiles(paths);
+}
+
+// A chip per attached file: its name and size, and a button that removes it.
+void Composer::rebuildAttachments() {
+    while (QLayoutItem* item = attachRow_->takeAt(0)) {
+        if (QWidget* w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
+        delete item;
+    }
+    const Theme& t = theme();
+    for (int i = 0; i < attachments_.size(); ++i) {
+        const Attachment& a = attachments_[i];
+        auto* chip = new QFrame(box_);
+        chip->setObjectName(QStringLiteral("rk_attach_chip"));
+        chip->setAttribute(Qt::WA_StyledBackground);
+        chip->setStyleSheet(QStringLiteral("#rk_attach_chip { border: 1px solid %1; border-radius: 9px; background: %2; }")
+                                .arg(t.line2.name(), t.bg2.name()));
+        chip->setToolTip(a.path);
+        auto* l = new QHBoxLayout(chip);
+        l->setContentsMargins(8, 1, 2, 1);
+        l->setSpacing(2);
+        auto* label = new QLabel(QStringLiteral("\U0001F4CE %1  %2").arg(a.name, humanSize(a.size)), chip);
+        label->setFont(t.uiSmall);
+        l->addWidget(label);
+        auto* remove = new QToolButton(chip);
+        remove->setAutoRaise(true);
+        remove->setText(QStringLiteral("\u00d7"));
+        remove->setToolTip(tr("Remove this file"));
+        remove->setCursor(Qt::PointingHandCursor);
+        l->addWidget(remove);
+        const Attachment which = a;
+        connect(remove, &QToolButton::clicked, this, [this, which] {
+            attachments_.removeAll(which);
+            attachNote_->hide();
+            // after the click returns: this button is one of the chips being rebuilt
+            QMetaObject::invokeMethod(this, [this] {
+                rebuildAttachments();
+                syncButton();
+            }, Qt::QueuedConnection);
+        });
+        attachRow_->addWidget(chip);
+    }
+    if (!attachments_.isEmpty()) attachRow_->addStretch(1);
 }
 
 void Composer::addImage(const QImage& source) {
@@ -473,11 +737,14 @@ void Composer::setText(const QString& text) {
 }
 
 ComposerDraft Composer::takeDraft() {
-    ComposerDraft d{edit_->toPlainText(), std::exchange(images_, {}), std::exchange(thumbs_, {})};
+    ComposerDraft d{edit_->toPlainText(), std::exchange(images_, {}), std::exchange(thumbs_, {}), std::exchange(attachments_, {})};
     edit_->clear();
     historyPos_ = -1;
     if (slash_) slash_->dismiss();
+    if (mention_) mention_->dismiss();
+    attachNote_->hide();
     rebuildImages();
+    rebuildAttachments();
     syncButton();
     return d;
 }
@@ -487,7 +754,9 @@ void Composer::restoreDraft(ComposerDraft draft) {
     edit_->moveCursor(QTextCursor::End);
     images_ = std::move(draft.images);
     thumbs_ = std::move(draft.thumbs);
+    attachments_ = std::move(draft.attachments);
     rebuildImages();
+    rebuildAttachments();
     syncButton();
 }
 
@@ -496,7 +765,7 @@ void Composer::focusInput() { edit_->setFocus(); }
 QWidget* Composer::modelButton() const { return model_; }
 
 void Composer::syncButton() {
-    const bool empty = edit_->toPlainText().trimmed().isEmpty() && images_.isEmpty();
+    const bool empty = edit_->toPlainText().trimmed().isEmpty() && images_.isEmpty() && attachments_.isEmpty();
     const bool stop = running_ && empty;
     send_->setText(stop ? QStringLiteral("\u25A0") : QStringLiteral("\u2191"));
     send_->setToolTip(stop ? tr("Stop (Esc)") : running_ ? tr("Queue this message") : tr("Send (Enter)"));
@@ -522,6 +791,7 @@ void Composer::restyle() {
             "#rk_model_pill:hover { background: %8; }"
             "#rk_mode_chip { border: 1px solid %9; border-radius: 10px; padding: 1px 8px; color: %5; background: %10; }"
             "#rk_hint { color: %11; }"
+            "#rk_attach_note { color: %13; }"
             "#rk_send { border: none; border-radius: 13px; background: %5; color: %12; font-weight: bold; }"
             "#rk_send:disabled { background: %8; color: %11; }"
             "#rk_send[rkStop=\"true\"] { background: %13; color: white; }"

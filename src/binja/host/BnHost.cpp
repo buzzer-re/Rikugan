@@ -87,6 +87,26 @@ QString BnHost::currentFunctionLabel() const {
     return func ? functionName(func) : QString();
 }
 
+std::optional<std::pair<uint64_t, uint64_t>> BnHost::currentSelection() const {
+    using Range = std::optional<std::pair<uint64_t, uint64_t>>;
+    auto* self = const_cast<BnHost*>(this);
+    try {
+        return onMain(*self, MainAccess::Read, [this]() -> Range {
+            // only the active frame's selection, and only when that frame shows this database
+            UIContext* ctx = UIContext::activeContext();
+            ViewFrame* frame = ctx ? ctx->getCurrentViewFrame() : nullptr;
+            if (!frame) return std::nullopt;
+            BinaryViewRef shown = frame->getCurrentBinaryView();
+            if (!shown || shown->GetFile() != view_->GetFile()) return std::nullopt;
+            const BNAddressRange r = frame->getSelectionOffsets();
+            if (r.end <= r.start) return std::nullopt;  // no selection: start and end are the cursor
+            return std::make_pair(r.start, r.end);
+        });
+    } catch (const ToolError&) {
+        return std::nullopt;
+    }
+}
+
 bool BnHost::navigateTo(uint64_t ea) {
     // Navigate takes "<view type>:<binary view type>" (Linear:PE, Graph:ELF): the view the user has open on this
     // database, else its linear view. Both reach this database's frame whichever window is active; the active

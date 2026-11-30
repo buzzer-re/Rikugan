@@ -41,7 +41,8 @@ src/common/
                           ModeState, SystemPrompt, CommandRouter, Skills, Actions, BulkRenamer, ChatExport, HostMcp,
                           Databases (every open database; Binary Ninja's tab opener), SessionListener, Notebook (a
                           database's findings), FindingVerifier (checks each new finding with a read-only agent),
-                          ArtifactStore (a database's saved artifacts), ChangeNotifier (the stores' UI-thread signal)
+                          ArtifactStore (a database's saved artifacts), ChangeNotifier (the stores' UI-thread signal),
+                          Mentions (composer @-mentions), Attachments (files sent with a message)
   mcp/                    McpClient (streamable HTTP, for the host's own MCP server)
   security/               Sanitize (injection markers, IOC redaction)
   config/                 RikuganConfig (~/.rikugan/config.json), Profile, Paths, ConnectionTest (a custom connection's
@@ -136,6 +137,15 @@ omc events -> EventQueue -> one coalesced QEvent -> ChatSession::frame -> Transc
    the whole text goes to a file in the session's working directory that omc's `read` can page).
 6. Cards (approvals, `ask_user`, plan/save decisions, disk/shell permissions) block the asking worker, never the UI
    thread. They are live widgets in their transcript rows.
+7. What goes in front of the typed text, on the session worker: the `<rikugan_mentions>` block (each `@kind:target`
+   token runs its read tool through `ToolDispatcher::runDirect`, never one the profile denies, a decompiler tool only
+   with a decompiler, output filtered like any tool result), then `<rikugan_attachments>` (each file copied into
+   `<scratch>/attachments/` with its sha256, text up to 32 KB inlined), then `<rikugan_context>`. Data inside a block
+   cannot close it (`sanitize::neutralizeTag`). `stripContextPrefix` removes any run of these blocks for the transcript
+   and the export, and `attachedFileNames` recovers the names for the user row. A message with mentions or files that
+   is sent while a run is busy waits in the queue instead of steering, since both need the worker. The composer binds
+   a token's target when it is inserted (`@pseudocode:0x401000`), from `Host::currentAddress` and
+   `Host::currentSelection`.
 
 The panel: `TranscriptModel` turns frames, the replayed transcript and cards into flat rows (timeline nodes, tool
 rows, subagent task cards); which user messages show is decided by `typedUserText` (`agent/ChatExport.h`), shared

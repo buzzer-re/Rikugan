@@ -273,6 +273,8 @@ td code{font-size:.82rem}
       <li><a href="#mcp">MCP Servers</a></li>
       <li><a href="#custom-skills">Custom Skills</a></li>
       <li><a href="#memory">Persistent Memory</a></li>
+      <li><a href="#findings">Findings</a></li>
+      <li><a href="#artifacts">Artifacts</a></li>
       <li><a href="#profiles">Profiles</a></li>
     </ul>
   </div>
@@ -420,6 +422,8 @@ cd Rikugan && ./build.sh && ./install.sh --from dist      # Windows: .\build.ps1
   <li>The transcript is a timeline: your messages, each step of the agent with its thinking, every tool call (click an address or symbol to jump there, a tool row to see its arguments and result, <strong>Undo</strong> on a database change), subagents with their live progress, and the cards that wait for you (permissions, approvals, questions, plans).</li>
   <li>The strip under the header shows what the agent is doing, its todo list, its agents, the <code>/goal</code> it works toward (Pause, Clear) and the running mode. The status line shows the model, context use, tokens, cost and the cursor.</li>
   <li>Paste or drop images into the message box; they go with the message (also when it waits in the queue).</li>
+  <li>Attach files with the paperclip, or drop them on the message box. Each one shows as a chip you can remove before sending. When the message goes out, the files are copied into the agent's working directory and listed for it with their size and SHA-256, and a small text file is included in full. The agent asks before it reads a larger one, like any other file. A message can carry up to 20 files and 200 MB, and 50 MB per file.</li>
+  <li>Type <code>@</code> to bring a piece of the database along with your message: the function at the cursor, its pseudocode, its disassembly, its callers and callees, the range you selected, a finding or an artifact. The choice is pinned to what you were looking at (it shows as <code>@pseudocode:0x401000</code>), and Backspace removes it in one go. What a mention points at is read from the database when the message is sent, filtered like any tool result, and a tool your profile denies is never run for it.</li>
   <li><code>/</code> opens the command list, <code>Ctrl+K</code> every command and action, <code>Ctrl+M</code> the model and thinking level (with "Connect a provider&hellip;" for logins), <code>Ctrl+J</code> the agents panel, <code>Ctrl+N</code> a new chat.</li>
   <li>A subagent's whole conversation opens like a chat: double click it in the agents panel, press <strong>Open chat</strong>, or pick it in the chat list, where each chat lists its agents under it (those working on other databases too). Typing there steers that agent. <strong>Back to chat</strong> returns.</li>
   <li>A message sent while the agent works reaches it at its next step, so you can steer a running task. <strong>Stop</strong> (or <code>Escape</code>) aborts the turn and drops what waits. A message you type while a subagent works ends that subagent early (the agent gets what it found so far) so your message is read at the next step. <strong>Send now</strong> on a waiting message stops the current step and sends it at once. <code>/btw</code> asks a side question without stopping it.</li>
@@ -603,6 +607,14 @@ Task: &lt;instruction for the agent&gt;
   <li><code>/memory</code> shows the current contents.</li>
 </ul>
 
+<h2 id="findings">Findings</h2>
+<p>Each database keeps a notebook of findings, shared by all its chats. When the agent establishes something about the binary (what a function does, a structure's layout, a key, an IOC, a vulnerability) it records it with the address or function it is about, the evidence it saw and how sure it is. A finding shows in the chat as a card, and the Findings button in the header opens them all, with filters for each status, a search, and Jump, Check again and Delete.</p>
+<p>Every new finding is checked by a second agent that can only read the database. It looks at the binary again without trusting the first agent's evidence, and marks the finding verified or rejected with its reason, or leaves it a draft when it cannot tell. The card in the chat follows along. Settings, Behavior turns this off. Settings, Provider picks the model it runs on, which can be another provider's model, a smaller one to save cost, or a different one to catch more mistakes.</p>
+<p>The agent reads the notebook before it records something (<code>list_findings</code>) and corrects or withdraws a finding it got wrong (<code>update_finding</code>). Findings from <code>/explore</code>, <code>/modify</code> and <code>/research</code> go to the notebook too.</p>
+
+<h2 id="artifacts">Artifacts</h2>
+<p>What the agent makes for you to keep is saved as an artifact of the database: a report, a YARA rule, a decryption script, an extracted configuration, or bytes carved out of the binary. Each one is stored once and never changed, with its SHA-256. The Artifacts button in the header lists them and shows each one in its own way, Markdown for reports, highlighted code for scripts and rules, a hex view for bytes. From there you can copy it, export it, show it in its folder, or delete it. In Binary Ninja, carved bytes can be opened in a new tab to analyse them on their own. A saved artifact also shows as a card in the chat that opens it.</p>
+
 <h2 id="profiles">Profiles</h2>
 <p>Profiles control what data reaches the model and which tools it may use. <code>default</code> and <code>private</code> are built in, and you can create, clone or delete your own in Settings &rarr; Profiles.</p>
 <ul>
@@ -668,6 +680,12 @@ Task: &lt;instruction for the agent&gt;
     <tr><td><code>list_databases</code></td><td>The databases open in Binary Ninja, each with an id (Binary Ninja)</td></tr>
     <tr><td><code>open_database</code></td><td>Open a file in a new Binary Ninja tab, after you agree (Binary Ninja)</td></tr>
     <tr><td><code>ask_database</code></td><td>A subagent that works on another open database with its tools and reports back (Binary Ninja)</td></tr>
+    <tr><td><code>record_finding</code></td><td>Add a fact about the binary to the database's findings, where a read-only agent checks it</td></tr>
+    <tr><td><code>list_findings</code></td><td>The findings with their status (draft, verifying, verified, rejected)</td></tr>
+    <tr><td><code>update_finding</code></td><td>Correct a finding (it is checked again) or withdraw it</td></tr>
+    <tr><td><code>save_artifact</code></td><td>Save a report, rule, script, configuration or carved bytes for you</td></tr>
+    <tr><td><code>list_artifacts</code></td><td>The database's saved artifacts</td></tr>
+    <tr><td><code>read_artifact</code></td><td>Read a saved artifact, text by lines or bytes as a hex dump</td></tr>
   </table>
 </div>
 
@@ -684,8 +702,8 @@ Task: &lt;instruction for the agent&gt;
     <tr><td><code>~/.rikugan/omc/agent/models.yml</code></td><td>Custom connections</td></tr>
     <tr><td><code>~/.rikugan/omc/agent/mcp.json</code></td><td>MCP servers</td></tr>
     <tr><td><code>~/.rikugan/omc/agent/skills/</code></td><td>Built-in and custom skills</td></tr>
-    <tr><td><code>~/.rikugan/sessions/&lt;db id&gt;/</code></td><td>Chats of one database (or the session storage directory from Settings)</td></tr>
-    <tr><td><code>~/.rikugan/scratch/&lt;db id&gt;/</code></td><td>Agent working directory, saved oversized tool results</td></tr>
+    <tr><td><code>~/.rikugan/sessions/&lt;db id&gt;/</code></td><td>Chats of one database (or the session storage directory from Settings), its findings (<code>notebook.json</code>) and its artifacts (<code>artifacts/</code>)</td></tr>
+    <tr><td><code>~/.rikugan/scratch/&lt;db id&gt;/</code></td><td>Agent working directory, saved oversized tool results, attached files (<code>attachments/</code>)</td></tr>
     <tr><td><code>&lt;database dir&gt;/RIKUGAN.md</code></td><td>Persistent memory</td></tr>
     <tr><td><code>&lt;database dir&gt;/notes/</code></td><td>Research notes</td></tr>
     <tr><td><code>~/.rikugan/logs/</code></td><td>Crash logs (<code>crash-log-&lt;date&gt;-&lt;time&gt;-&lt;pid&gt;.log</code>); a crash in Rikugan also saves <code>&lt;database&gt;.rikugan-recovered.&lt;ext&gt;</code> beside each open database, leaving the database itself untouched</td></tr>

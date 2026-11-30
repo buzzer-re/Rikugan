@@ -24,6 +24,7 @@ public:
     QString databaseInstanceId() override;
     std::optional<uint64_t> currentAddress() const override;
     QString currentFunctionLabel() const override;
+    std::optional<std::pair<uint64_t, uint64_t>> currentSelection() const override;
     void navigate(uint64_t ea) override;
     bool runOnMainThread(const std::function<void()>& fn, MainAccess access) override;
     bool isMainThread() const override;

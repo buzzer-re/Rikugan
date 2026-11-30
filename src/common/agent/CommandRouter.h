@@ -16,6 +16,8 @@
 #include <QString>
 #include <QStringList>
 
+#include "common/agent/Attachments.h"
+
 namespace rk {
 
 class ChatSession;
@@ -30,8 +32,8 @@ struct CommandInfo {
 
 class CommandRouter {
 public:
-    // `images`: omc image blocks sent with a message (a command ignores them)
-    static void submit(ChatSession& chat, const QString& text, const QJsonArray& images = {});
+    // `images` and `attachments` go with a message (a command ignores them)
+    static void submit(ChatSession& chat, const QString& text, const QJsonArray& images = {}, const QList<Attachment>& attachments = {});
     // Every command the palettes offer, skills last.
     static QList<CommandInfo> catalog();
     // "/name" of every catalog entry (the composer's autocomplete).

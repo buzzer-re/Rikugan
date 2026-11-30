@@ -25,6 +25,8 @@ QString buildSystemPrompt(DbContext& db, const ChatContext& chat, const QStringL
 QString contextPrefix(DbContext& db, const ChatContext& chat);
 // The user text without a leading context block (transcript replay).
 QString stripContextPrefix(const QString& text);
+// The files a message carried (its <rikugan_attachments> block), for the transcript.
+QStringList attachedFileNames(const QString& text);
 
 // An embedded prompt file (prompts/...) without its trailing newline, and {{name}} substitution (prompts/MANIFEST.md).
 QString promptPiece(const char* path);

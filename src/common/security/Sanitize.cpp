@@ -564,6 +564,8 @@ QString sanitizeBinaryContext(const QString& content, const QString& contextType
     return QStringLiteral("<%1>\n%2\n</%1>").arg(contextType, text);
 }
 
+QString neutralizeTag(const QString& text, const QString& tag) { return neutralizeClosingTag(text, tag); }
+
 QString escapeAttr(const QString& value) {
     QString s = value;
     s.replace(u'&', QStringLiteral("&amp;"));

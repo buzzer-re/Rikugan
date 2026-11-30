@@ -318,10 +318,10 @@ QList<CommandInfo> CommandRouter::catalog() {
     return c;
 }
 
-void CommandRouter::submit(ChatSession& chat, const QString& raw, const QJsonArray& images) {
+void CommandRouter::submit(ChatSession& chat, const QString& raw, const QJsonArray& images, const QList<Attachment>& attachments) {
     const QString text = raw.trimmed();
     if (!text.startsWith(QLatin1Char('/'))) {
-        chat.sendPrompt(raw, images);
+        chat.sendPrompt(raw, images, attachments);
         return;
     }
     const QString cmd = text.section(QRegularExpression(QStringLiteral("\\s")), 0, 0).mid(1);

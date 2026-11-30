@@ -13,6 +13,7 @@
 #include <QPointer>
 
 #include "common/agent/ChatTools.h"
+#include "common/agent/Mentions.h"
 #include "common/agent/DbContext.h"
 #include "common/agent/SessionListener.h"
 #include "common/agent/Subagents.h"
@@ -294,8 +295,9 @@ void ChatSession::settingsChanged() {
     closeSession();
 }
 
-void ChatSession::sendPrompt(const QString& text, const QJsonArray& givenImages) {
+void ChatSession::sendPrompt(const QString& text, const QJsonArray& givenImages, const QList<Attachment>& givenAttachments) {
     QJsonArray images = givenImages;
+    QList<Attachment> attachments = givenAttachments;
     if (images.isEmpty()) {
         // a queued message going out now: the images it was typed with
         for (qsizetype i = 0; i < queuedImages_.size(); ++i)
@@ -304,11 +306,20 @@ void ChatSession::sendPrompt(const QString& text, const QJsonArray& givenImages)
                 break;
             }
     }
+    if (attachments.isEmpty()) {
+        for (qsizetype i = 0; i < queuedAttachments_.size(); ++i)
+            if (queuedAttachments_[i].first == text) {
+                attachments = queuedAttachments_.takeAt(i).second;
+                break;
+            }
+    }
     if (busy_) {
         if (!images.isEmpty()) queuedImages_.append({text, images});
-        // a message typed while the agent works reaches it at its next turn (omc's steer); commands, and a chat
-        // whose session never started, wait for the run to end
-        if (!text.startsWith(QLatin1Char('/')) && session_ && session_->isOpen() && !session_->openFailed()) {
+        if (!attachments.isEmpty()) queuedAttachments_.append({text, attachments});
+        // a message typed while the agent works reaches it at its next turn (omc's steer); commands, a chat whose
+        // session never started, and messages whose files and mentions need the worker wait for the run to end
+        const bool needsWorker = !attachments.isEmpty() || !findMentions(text).isEmpty();
+        if (!text.startsWith(QLatin1Char('/')) && !needsWorker && session_ && session_->isOpen() && !session_->openFailed()) {
             steering_ << text;
             QJsonObject steer{{"type", "steer"}, {"message", text}};
             if (!images.isEmpty()) steer.insert(QStringLiteral("images"), images);
@@ -328,9 +339,12 @@ void ChatSession::sendPrompt(const QString& text, const QJsonArray& givenImages)
     std::weak_ptr<EventQueue> wq = events_;
     std::shared_ptr<DbContext> db = db_;
     std::shared_ptr<ChatContext> ctx = ctx_;
-    session_->post([wq, db, ctx, text, images](OmcSession& s) {
+    session_->post([wq, db, ctx, text, images, attachments](OmcSession& s) {
         // omc recognises its commands (/skill:x, /compact ...) only at the start of the text
-        const QString prefix = text.startsWith(QLatin1Char('/')) ? QString() : contextPrefix(*db, *ctx);
+        QString prefix;
+        if (!text.startsWith(QLatin1Char('/')))
+            prefix = expandMentions(*db, *ctx, text, nullptr) + stageAttachments(db->scratchDir(), attachments, ctx->profile) +
+                     contextPrefix(*db, *ctx);
         const OmcSession::PromptOutcome out = s.prompt(prefix + text, images);
         AuthSync::run();
         if (auto q = wq.lock())
@@ -532,6 +546,7 @@ void ChatSession::startNext() {
     }
     // images of messages the agent took while it ran are in omc's hands: only the waiting ones keep theirs
     queuedImages_.removeIf([this](const QPair<QString, QJsonArray>& e) { return !queue_.contains(e.first); });
+    queuedAttachments_.removeIf([this](const QPair<QString, QList<Attachment>>& e) { return !queue_.contains(e.first); });
     if (queue_.isEmpty()) return;
     const QString next = queue_.takeFirst();
     queueUpdated();

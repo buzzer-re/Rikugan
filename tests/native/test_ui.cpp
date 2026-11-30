@@ -602,6 +602,56 @@ private Q_SLOTS:
         QVERIFY(rktest::waitFor([&] { return v.visualRect(idx).height() == closedH; }, 2000));
     }
 
+    // "@" offers what the cursor points at, inserts a bound token, greys what cannot be had, and Backspace takes a
+    // token whole; a dropped file becomes an attachment that stays with the draft and goes out with the message.
+    void composerMentionsAndFiles() {
+        rk::PanelCore panel;
+        panel.resize(900, 700);
+        panel.show();
+        panel.setDatabase(db);
+        clickTool(&panel, "New chat");
+        auto* edit = panel.findChild<rk::ui::ComposerEdit*>();
+        auto* composer = panel.findChild<rk::ui::Composer*>();
+        QVERIFY(edit && composer);
+        edit->setFocus();
+        QTest::keyClicks(edit, "explain @pse");
+        QVERIFY(composer->mentionOpen());
+        QTest::keyClick(edit, Qt::Key_Return);
+        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @pseudocode:0x401000 "));
+        QVERIFY(!composer->mentionOpen());
+        QVERIFY(shown(&panel)->rowCount() == 0);  // Enter took the mention, it sent nothing
+        // nothing is selected in the host: the entry is there, greyed, and Enter does not take it
+        QTest::keyClicks(edit, "@selec");
+        QVERIFY(composer->mentionOpen());
+        QTest::keyClick(edit, Qt::Key_Return);
+        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @pseudocode:0x401000 @selec"));
+        QVERIFY(shown(&panel)->rowCount() == 0);
+        for (int i = 0; i < 7; ++i) QTest::keyClick(edit, Qt::Key_Backspace);  // "@selec" and the space
+        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @pseudocode:0x401000"));
+        QTest::keyClick(edit, Qt::Key_Backspace);  // the whole token
+        QCOMPARE(edit->toPlainText(), QStringLiteral("explain "));
+
+        const QString file = dir.path() + "/notes.txt";
+        QVERIFY(rk::writeFileAtomic(file, "C2 at example.org"));
+        auto* mime = new QMimeData;
+        mime->setUrls({QUrl::fromLocalFile(file)});
+        QGuiApplication::clipboard()->setMimeData(mime);
+        edit->paste();
+        QCOMPARE(composer->attachments().size(), 1);
+        QCOMPARE(edit->toPlainText(), QStringLiteral("explain "));  // not pasted as a URL
+        rk::ui::ComposerDraft draft = composer->takeDraft();
+        QVERIFY(composer->attachments().isEmpty());
+        QCOMPARE(draft.attachments.size(), 1);
+        composer->restoreDraft(std::move(draft));
+        QCOMPARE(composer->attachments().first().path, QFileInfo(file).absoluteFilePath());
+        QToolButton* send = panel.findChild<QToolButton*>("rk_send");
+        send->click();
+        QVERIFY(composer->attachments().isEmpty());
+        QVERIFY2(rktest::waitFor([&] { return texts(&panel, ItemKind::User).contains("explain\n[attached: notes.txt]"); }, 30000),
+                 qPrintable(texts(&panel, ItemKind::User).join(" | ")));
+        QVERIFY(rktest::waitFor([&] { return idle(&panel); }, 30000));
+    }
+
     // An image pasted into the composer goes to omc with the next message: omc echoes the message with it.
     void pastedImageGoesWithTheMessage() {
         rk::PanelCore panel;
