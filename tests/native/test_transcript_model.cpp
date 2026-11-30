@@ -389,6 +389,29 @@ private Q_SLOTS:
         QCOMPARE(cards, 1);
     }
 
+    // An artifact's card: one per id live, and back on replay from save_artifact's result.
+    void artifactCardsLiveAndOnReplay() {
+        TranscriptModel m;
+        const QJsonObject a{{"type", "rikugan_artifact"}, {"id", "A-2"}, {"name", "loader.yar"}, {"kind", "yara"}, {"size", 120}};
+        m.applyFrame(a);
+        m.applyFrame(a);
+        QCOMPARE(kinds(m), QList<ItemKind>{ItemKind::Artifact});
+        QCOMPARE(m.at(0).text, QString("loader.yar"));
+        QCOMPARE(str(m.at(0).payload, "artifactId"), QString("A-2"));
+
+        TranscriptModel replay;
+        replay.applyTranscript(QJsonArray{
+            QJsonObject{{"role", "user"}, {"content", "save it"}},
+            QJsonObject{{"role", "assistant"},
+                        {"content", QJsonArray{QJsonObject{{"type", "toolCall"}, {"id", "c1"}, {"name", "save_artifact"}, {"arguments", QJsonObject{}}}}}},
+            QJsonObject{{"role", "toolResult"}, {"toolCallId", "c1"}, {"toolName", "save_artifact"},
+                        {"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", "Saved"}}}},
+                        {"details", QJsonObject{{"rikugan", QJsonObject{{"artifact", QJsonObject{{"id", "A-2"}, {"name", "loader.yar"}, {"kind", "yara"}}}}}}}}});
+        int cards = 0;
+        for (int i = 0; i < replay.rowCount(); ++i) cards += replay.at(i).kind == ItemKind::Artifact ? 1 : 0;
+        QCOMPARE(cards, 1);
+    }
+
     // One rule decides which user messages the user typed: the live stream, a replay and the Markdown export show the
     // same lines.
     void injectedUserMessagesStayOutEverywhere() {

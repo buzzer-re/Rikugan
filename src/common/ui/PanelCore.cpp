@@ -54,6 +54,7 @@
 #include "common/ui/console/StatusLine.h"
 #include "common/ui/console/UpdateBar.h"
 #include "common/ui/settings/SettingsDialog.h"
+#include "common/ui/artifacts/ArtifactsPage.h"
 #include "common/ui/findings/FindingsPage.h"
 #include "common/ui/tools/ToolsPanel.h"
 #include "common/ui/transcript/TranscriptModel.h"
@@ -76,6 +77,7 @@ constexpr int kChatPage = 0;
 constexpr int kToolsPage = 1;  // bulk renamer
 constexpr int kSetupPage = 2;  // connect a model
 constexpr int kFindingsPage = 3;
+constexpr int kArtifactsPage = 4;
 const QString kOpenKey = QStringLiteral("!open");
 
 QString modelOf(const QJsonObject& state) {
@@ -111,6 +113,9 @@ struct PanelCore::Impl {
     ToolsPanel* tools = nullptr;
     GetStarted* setup = nullptr;
     FindingsPage* findings = nullptr;
+    ArtifactsPage* artifacts = nullptr;
+    int unsettledFindings = 0;  // the header buttons' counts
+    int artifactCount = 0;
     bool setupDismissed = false;  // "Not now": it comes back only when a prompt needs a model
     LoginSheet* login = nullptr;
     ModelPicker* picker = nullptr;
@@ -633,30 +638,50 @@ struct PanelCore::Impl {
         composer->focusInput();
     }
 
-    // the header's Findings button: opens the page, or closes it when it shows
-    void toggleFindings() {
-        if (pages->currentIndex() == kFindingsPage) {
-            leaveFindings();
+    // a header page button: opens its page, or closes it when it shows
+    void togglePage(int page) {
+        if (pages->currentIndex() == page) {
+            leavePage();
             return;
         }
         closePopups();
-        pages->setCurrentIndex(kFindingsPage);
+        pages->setCurrentIndex(page);
     }
 
-    void leaveFindings() {
+    void leavePage() {
         pages->setCurrentIndex(kChatPage);
         composer->focusInput();
     }
 
+    // a finding's or an artifact's card in the chat: its page, at it
+    void openItem(const QString& kind, const QString& id) {
+        if (!db) return;
+        closePopups();
+        if (kind == QLatin1String("finding")) {
+            pages->setCurrentIndex(kFindingsPage);
+            findings->selectFinding(id);
+        } else if (kind == QLatin1String("artifact")) {
+            pages->setCurrentIndex(kArtifactsPage);
+            artifacts->selectArtifact(id);
+        }
+    }
+
+    void syncPageButtons() {
+        if (!findings || !artifacts) return;
+        const int page = pages->currentIndex();
+        header->setPageButton(HeaderPage::Findings, unsettledFindings, page == kFindingsPage);
+        header->setPageButton(HeaderPage::Artifacts, artifactCount, page == kArtifactsPage);
+    }
+
     void onPageChanged(int index) {
         const bool setupShown = index == kSetupPage;
-        // the setup and the findings are screens of their own: no chat strip, composer or status line under them
+        // the setup and the database's pages are screens of their own: no chat strip, composer or status line under them
         const bool chatChrome = index == kChatPage || index == kToolsPage;
         strip->setVisible(chatChrome && agentId.isEmpty());
         agentBar->setVisible(chatChrome && !agentId.isEmpty());
         composer->setVisible(chatChrome);
         status->setVisible(chatChrome);
-        header->setFindings(findings->property("count").toInt(), index == kFindingsPage);
+        syncPageButtons();
         if (setupShown) {
             mcpBar->hide();
             header->setTitle(QObject::tr("Connect a model"), QStringLiteral("plug"));
@@ -864,6 +889,7 @@ struct PanelCore::Impl {
         }
         action(QStringLiteral("renamer"), QStringLiteral("\u2630"), QObject::tr("Bulk renamer"));
         action(QStringLiteral("findings"), QStringLiteral("\u25C6"), QObject::tr("Findings"));
+        action(QStringLiteral("artifacts"), QStringLiteral("\u25A4"), QObject::tr("Artifacts"));
         action(QStringLiteral("settings"), QStringLiteral("\u2638"), QObject::tr("Settings"));
         action(QStringLiteral("update"), QStringLiteral("\u21BB"), QObject::tr("Check for updates"));
         for (const CommandInfo& ci : CommandRouter::catalog()) {
@@ -909,7 +935,8 @@ struct PanelCore::Impl {
         else if (a == QLatin1String("delete")) deleteChat(current);
         else if (a == QLatin1String("undo")) submit(QStringLiteral("/undo 1"));
         else if (a == QLatin1String("renamer")) pages->setCurrentIndex(kToolsPage);
-        else if (a == QLatin1String("findings")) toggleFindings();
+        else if (a == QLatin1String("findings")) togglePage(kFindingsPage);
+        else if (a == QLatin1String("artifacts")) togglePage(kArtifactsPage);
         else if (a == QLatin1String("settings")) q->openSettings();
         else if (a == QLatin1String("update")) update::Updater::instance().check(true);
     }
@@ -998,6 +1025,8 @@ void PanelCore::Impl::build() {
     pages->addWidget(setup);  // kSetupPage
     findings = new FindingsPage(pages);
     pages->addWidget(findings);  // kFindingsPage
+    artifacts = new ArtifactsPage(pages);
+    pages->addWidget(artifacts);  // kArtifactsPage
     QObject::connect(pages, &QStackedWidget::currentChanged, q, [this](int i) { onPageChanged(i); });
     layout->addWidget(pages, 1);
     layout->addWidget(strip);
@@ -1026,7 +1055,10 @@ void PanelCore::Impl::build() {
     QObject::connect(header, &ConsoleHeader::undoRequested, q, [this] { submit(QStringLiteral("/undo 1")); });
     QObject::connect(header, &ConsoleHeader::agentsRequested, q, [this] { toggleAgents(!agents->isVisible()); });
     QObject::connect(header, &ConsoleHeader::renamerRequested, q, [this] { pages->setCurrentIndex(kToolsPage); });
-    QObject::connect(header, &ConsoleHeader::findingsRequested, q, [this] { toggleFindings(); });
+    QObject::connect(header, &ConsoleHeader::pageRequested, q, [this](HeaderPage p) {
+        togglePage(p == HeaderPage::Findings ? kFindingsPage : kArtifactsPage);
+    });
+    QObject::connect(view, &TranscriptView::openRequested, q, [this](const QString& kind, const QString& id) { openItem(kind, id); });
     QObject::connect(header, &ConsoleHeader::settingsRequested, q, [this] { q->openSettings(); });
 
     QObject::connect(strip, &ActivityStrip::agentsClicked, q, [this] { toggleAgents(!agents->isVisible()); });
@@ -1133,13 +1165,18 @@ void PanelCore::Impl::build() {
         else selectChat(key);
     });
     QObject::connect(tools, &ToolsPanel::backRequested, q, [this] { pages->setCurrentIndex(kChatPage); });
-    QObject::connect(findings, &FindingsPage::backRequested, q, [this] { leaveFindings(); });
+    QObject::connect(findings, &FindingsPage::backRequested, q, [this] { leavePage(); });
     QObject::connect(findings, &FindingsPage::navigateRequested, q, [this](quint64 ea) {
         if (db) db->host->navigate(ea);
     });
     QObject::connect(findings, &FindingsPage::countChanged, q, [this](int n) {
-        findings->setProperty("count", n);
-        header->setFindings(n, pages->currentIndex() == kFindingsPage);
+        unsettledFindings = n;
+        syncPageButtons();
+    });
+    QObject::connect(artifacts, &ArtifactsPage::backRequested, q, [this] { leavePage(); });
+    QObject::connect(artifacts, &ArtifactsPage::countChanged, q, [this](int n) {
+        artifactCount = n;
+        syncPageButtons();
     });
     // a closed picker gives the keyboard back to the composer (the panel's shortcuts need focus inside it)
     for (PalettePopup* p : {palette, switcher, static_cast<PalettePopup*>(picker)})
@@ -1200,8 +1237,9 @@ void PanelCore::setDatabase(std::shared_ptr<DbContext> db) {
     refreshTheme(window());
     d->tools->setDatabase(d->db);
     d->findings->setDatabase(d->db);
-    d->header->setFindingsShown(bool(d->db));
-    if (!d->db && d->pages->currentIndex() == kFindingsPage) d->leaveFindings();
+    d->artifacts->setDatabase(d->db);
+    d->header->setPageButtonsShown(bool(d->db));
+    if (!d->db && (d->pages->currentIndex() == kFindingsPage || d->pages->currentIndex() == kArtifactsPage)) d->leavePage();
     d->composer->setCommands(CommandRouter::catalog());
     d->loadBinarySummary();
     if (d->db) d->picker->refresh();  // friendly model names for the pill

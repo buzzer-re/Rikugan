@@ -644,6 +644,8 @@ void TranscriptModel::applyFrame(const QJsonObject& f) {
         n.payload = QJsonObject{{"address", str(f, "address")}};
         computeChips(n);
         append(std::move(n));
+    } else if (type == QLatin1String("rikugan_artifact")) {
+        upsertArtifact(f);
     } else if (type == QLatin1String("rikugan_research_note")) {
         TranscriptItem n;
         n.kind = ItemKind::Note;
@@ -1280,12 +1282,32 @@ void TranscriptModel::restoreToolResult(const QJsonObject& m) {
     // the mutation log is not persisted: a replayed change is shown but cannot be undone from here
     t->mutationIndex = -1;
     // a finding's card is not a frame of the transcript: it comes back from the tool's result, as it is now
-    const QJsonObject finding = m.value(QLatin1String("details")).toObject().value(QLatin1String("rikugan")).toObject()
-                                    .value(QLatin1String("finding")).toObject();
+    const QJsonObject rk = m.value(QLatin1String("details")).toObject().value(QLatin1String("rikugan")).toObject();
+    const QJsonObject finding = rk.value(QLatin1String("finding")).toObject();
     if (!isError && !finding.isEmpty()) {
         upsertFinding(finding);
         refreshFindings(str(finding, "id"));
     }
+    const QJsonObject artifact = rk.value(QLatin1String("artifact")).toObject();
+    if (!isError && !artifact.isEmpty()) upsertArtifact(artifact);
+}
+
+// One row per saved artifact (key: its id). Artifacts never change, so a second event for an id is a no-op.
+void TranscriptModel::upsertArtifact(const QJsonObject& a) {
+    const QString id = str(a, "id");
+    if (id.isEmpty() || rowOfKey(ItemKind::Artifact, id) >= 0) return;
+    TranscriptItem n;
+    n.kind = ItemKind::Artifact;
+    n.key = id;
+    n.title = str(a, "kind").isEmpty() ? QStringLiteral("other") : str(a, "kind");
+    n.text = str(a, "name");
+    n.payload = QJsonObject{{"artifactId", id},
+                            {"name", str(a, "name")},
+                            {"kind", n.title},
+                            {"size", a.value(QLatin1String("size")).toDouble()},
+                            {"sha256", str(a, "sha256")},
+                            {"description", str(a, "description")}};
+    append(std::move(n));
 }
 
 // One row per notebook finding (key: its id), updated in place when the agent records it again or the verifier

@@ -51,8 +51,8 @@ src/common/
                           transcript/ (TranscriptModel reducer, TranscriptView + delegate, Cards);
                           console/ (ConsoleHeader, ActivityStrip, Composer, Palette, ModelPicker, StatusLine,
                           AgentsPanel, LoginSheet, GetStarted, HostMcpBar, ChatManager); tools/ (bulk renamer page);
-                          findings/ (the Findings page, header ◆ button); settings/; ChatHub (every live chat, outside
-                          the panels)
+                          findings/ (the Findings page) and artifacts/ (the Artifacts page), opened by the header's
+                          page buttons; settings/; ChatHub (every live chat, outside the panels)
   util/                   Files, Env (environment shared with libomc, home folder), Log, Embedded, CrashGuard,
                           ModuleLifetime, ModulePath (the plugin's own file), SystemTool (the OS's curl and tar)
 src/binja/                Plugin.cpp (sidebar, notifications, commands), host/ (BnHost, Python, BnHostMcp), tools/

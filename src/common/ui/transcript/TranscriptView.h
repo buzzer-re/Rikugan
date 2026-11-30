@@ -40,6 +40,8 @@ Q_SIGNALS:
     // Undo the database change recorded at `mutationIndex` of the chat's log (and every later one).
     void undoRequested(int mutationIndex);
     void agentActivated(const QString& subagentId);
+    // A finding's or an artifact's card: `kind` "finding" or "artifact", and its id.
+    void openRequested(const QString& kind, const QString& id);
 
 protected:
     void mousePressEvent(QMouseEvent* e) override;

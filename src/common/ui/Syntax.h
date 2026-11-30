@@ -15,6 +15,7 @@ inline const QString kLanguageC = QStringLiteral("c");
 inline const QString kLanguageShell = QStringLiteral("shell");
 inline const QString kLanguageJson = QStringLiteral("json");
 inline const QString kLanguageConfig = QStringLiteral("config");
+inline const QString kLanguageYara = QStringLiteral("yara");
 
 QString languageForPath(const QString& path);
 
@@ -35,6 +36,7 @@ class CodeHighlighter : public QSyntaxHighlighter {
     Q_OBJECT
 public:
     CodeHighlighter(QTextDocument* document, const QString& language);
+    void setLanguage(const QString& language);  // and colours the document again
 
 protected:
     void highlightBlock(const QString& text) override;

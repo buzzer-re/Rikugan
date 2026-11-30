@@ -16,6 +16,7 @@
 #include "common/agent/ChatTools.h"
 #include "common/agent/DbContext.h"
 #include "common/tools/ToolDispatcher.h"
+#include "common/ui/Syntax.h"
 #include "common/util/Files.h"
 
 namespace {
@@ -172,6 +173,32 @@ private Q_SLOTS:
         QVERIFY(rk::writeFileAtomic(d + QStringLiteral("/index.json"), QJsonDocument(index).toJson()));
         rk::ArtifactStore s(d);
         QCOMPARE(QFileInfo(s.get(QStringLiteral("A-1"))->file).absolutePath(), QFileInfo(d + QStringLiteral("/items")).absoluteFilePath());
+    }
+
+    // YARA rules are coloured: keywords, $identifiers, hex strings, and a block comment across lines.
+    void yaraRulesAreColoured() {
+        using namespace rk::ui;
+        QCOMPARE(languageForPath(QStringLiteral("loader.YAR")), kLanguageYara);
+        auto kindAt = [](const QList<CodeSpan>& spans, int pos) {
+            for (const CodeSpan& s : spans)
+                if (pos >= s.start && pos < s.start + s.length) return s.kind;
+            return QString();
+        };
+        int state = -1;
+        const QString line = QStringLiteral("rule evil { strings: $a = { 6A 40 ?? } condition: $a and filesize < 10 }");
+        const QList<CodeSpan> spans = scanLine(kLanguageYara, line, -1, &state);
+        QCOMPARE(kindAt(spans, 0), QStringLiteral("keyword"));                            // rule
+        QCOMPARE(kindAt(spans, int(line.indexOf("$a"))), QStringLiteral("meta"));         // $a
+        QCOMPARE(kindAt(spans, int(line.indexOf("6A"))), QStringLiteral("string"));       // the hex string
+        QCOMPARE(kindAt(spans, int(line.indexOf("condition"))), QStringLiteral("keyword"));
+        QCOMPARE(kindAt(spans, int(line.indexOf("filesize"))), QStringLiteral("builtin"));
+        QCOMPARE(state, -1);
+        scanLine(kLanguageYara, QStringLiteral("/* a comment"), -1, &state);
+        QVERIFY(state >= 0);
+        const QList<CodeSpan> end = scanLine(kLanguageYara, QStringLiteral("still */ rule"), state, &state);
+        QCOMPARE(kindAt(end, 0), QStringLiteral("comment"));
+        QCOMPARE(kindAt(end, 9), QStringLiteral("keyword"));
+        QCOMPARE(state, -1);
     }
 
     void verifierCannotSave() {

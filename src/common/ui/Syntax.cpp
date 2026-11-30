@@ -21,6 +21,7 @@ const QHash<QString, QString>& languageByExtension() {
             {kLanguageShell, {".sh", ".bash", ".zsh", ".ps1", ".psm1"}},
             {kLanguageJson, {".json", ".jsonc"}},
             {kLanguageConfig, {".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf"}},
+            {kLanguageYara, {".yar", ".yara"}},
         };
         QHash<QString, QString> out;
         for (const auto& [language, exts] : extensions)
@@ -87,6 +88,19 @@ QString patternFor(const QString& language) {
     if (language == kLanguageConfig)
         return QStringLiteral(R"((?P<comment>(?:^|(?<=\s))[#;].*))") + QStringLiteral("|(?P<string>") +
                kDoubleQuoted + '|' + kSingleQuoted + ')' + QStringLiteral("|(?P<number>") + kNumber + ')';
+    if (language == kLanguageYara)
+        return QStringLiteral(R"((?P<comment>//.*))") + QStringLiteral(R"(|(?P<open_0>/\*))") +
+               QStringLiteral("|(?P<string>") + kDoubleQuoted + QStringLiteral(R"(|\{[0-9a-fA-F?\s\[\]\-|()~]*\}?))") +
+               QStringLiteral(R"(|(?P<meta>[$#@!][\w*]*))") + QStringLiteral("|(?P<number>") + kNumber + ')' +
+               QStringLiteral("|(?P<keyword>") +
+               words({"rule", "private", "global", "meta", "strings", "condition", "import", "include", "and", "or",
+                      "not", "any", "all", "none", "of", "them", "for", "in", "at", "contains", "icontains",
+                      "startswith", "endswith", "matches", "defined"}) +
+               QStringLiteral(")|(?P<builtin>") +
+               words({"true", "false", "filesize", "entrypoint", "ascii", "wide", "nocase", "fullword", "xor",
+                      "base64", "base64wide", "uint8", "uint16", "uint32", "int8", "int16", "int32",
+                      "uint16be", "uint32be"}) +
+               ')';
     return {};
 }
 
@@ -105,7 +119,7 @@ struct Scanner {
 const Scanner* scannerFor(const QString& language) {
     static const QHash<QString, Scanner> scanners = [] {
         QHash<QString, Scanner> out;
-        for (const QString& lang : {kLanguagePython, kLanguageC, kLanguageShell, kLanguageJson, kLanguageConfig}) {
+        for (const QString& lang : {kLanguagePython, kLanguageC, kLanguageShell, kLanguageJson, kLanguageConfig, kLanguageYara}) {
             Scanner s;
             s.pattern = QRegularExpression(patternFor(lang), QRegularExpression::UseUnicodePropertiesOption);
             s.pattern.optimize();
@@ -113,7 +127,7 @@ const Scanner* scannerFor(const QString& language) {
             if (lang == kLanguagePython)
                 s.ends = {{QStringLiteral(R"(""")"), QStringLiteral("string")},
                           {QStringLiteral("'''"), QStringLiteral("string")}};
-            else if (lang == kLanguageC)
+            else if (lang == kLanguageC || lang == kLanguageYara)
                 s.ends = {{QStringLiteral("*/"), QStringLiteral("comment")}};
             out.insert(lang, s);
         }
@@ -213,6 +227,12 @@ QTextCharFormat syntaxFormat(const QString& kind) {
 
 CodeHighlighter::CodeHighlighter(QTextDocument* document, const QString& language)
     : QSyntaxHighlighter(document), language_(language) {}
+
+void CodeHighlighter::setLanguage(const QString& language) {
+    if (language == language_) return;
+    language_ = language;
+    rehighlight();
+}
 
 void CodeHighlighter::highlightBlock(const QString& text) {
     int state = -1;

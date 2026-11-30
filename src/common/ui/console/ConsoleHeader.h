@@ -1,7 +1,9 @@
 #pragma once
-// The panel's top line: the chat title (opens the chat switcher), the database's findings, the host's MCP server
-// switch (Binary Ninja), the full-window button (Binary Ninja's sidebar), the command palette, a new chat and the
-// overflow menu (fork, rename, export, delete, undo, bulk renamer, agents, settings).
+// The panel's top line: the chat title (opens the chat switcher), the database's pages (findings, artifacts), the
+// host's MCP server switch (Binary Ninja), the full-window button (Binary Ninja's sidebar), the command palette, a new
+// chat and the overflow menu (fork, rename, export, delete, undo, bulk renamer, agents, settings).
+#include <array>
+
 #include <QWidget>
 
 QT_FORWARD_DECLARE_CLASS(QAction)
@@ -9,6 +11,10 @@ QT_FORWARD_DECLARE_CLASS(QMenu)
 QT_FORWARD_DECLARE_CLASS(QToolButton)
 
 namespace rk::ui {
+
+// The database's pages the header opens, each with a button and a count.
+enum class HeaderPage { Findings = 0, Artifacts = 1 };
+constexpr int kHeaderPages = 2;
 
 class ConsoleHeader : public QWidget {
     Q_OBJECT
@@ -24,10 +30,10 @@ public:
     // The full-window toggle, shown only where the host offers one: expands a sidebar panel into a window-sized tab
     // (`full` false), or takes that tab back to the sidebar (`full` true).
     void setWindowToggle(bool shown, bool full);
-    // The Findings button: how many findings are not settled yet (drafts and those being checked, shown in its label
-    // when there is room), and whether the Findings page is open.
-    void setFindings(int count, bool open);
-    void setFindingsShown(bool shown);  // only with a database
+    // A page button: its count (shown in its label when there is room; Findings counts what is not settled yet,
+    // Artifacts every artifact) and whether that page is open.
+    void setPageButton(HeaderPage page, int count, bool open);
+    void setPageButtonsShown(bool shown);  // only with a database
     QWidget* titleButton() const;
 
 Q_SIGNALS:
@@ -45,7 +51,7 @@ Q_SIGNALS:
     void settingsRequested();
     void hostMcpClicked();
     void windowToggleRequested();
-    void findingsRequested();
+    void pageRequested(rk::ui::HeaderPage page);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -60,9 +66,12 @@ private:
     bool mcpOn_ = false;
     bool mcpBusy_ = false;
     QToolButton* full_ = nullptr;
-    QToolButton* findings_ = nullptr;
-    int findingCount_ = 0;
-    bool findingsOpen_ = false;
+    struct PageButton {
+        QToolButton* button = nullptr;
+        int count = 0;
+        bool open = false;
+    };
+    std::array<PageButton, kHeaderPages> pages_;
     bool fullWindow_ = false;
     QToolButton* palette_ = nullptr;
     QToolButton* add_ = nullptr;

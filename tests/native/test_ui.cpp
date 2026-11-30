@@ -4,6 +4,8 @@
 
 #include <QCheckBox>
 #include <QClipboard>
+#include <QGuiApplication>
+#include <QPlainTextEdit>
 #include <QMimeData>
 #include <QComboBox>
 #include <QFileInfo>
@@ -32,6 +34,7 @@
 #include "common/ui/console/Palette.h"
 #include "common/ui/transcript/Cards.h"
 #include "common/ui/transcript/TranscriptView.h"
+#include "common/ui/artifacts/ArtifactsPage.h"
 #include "common/config/Paths.h"
 #include "common/omc/ServiceSession.h"
 #include "common/ui/console/ActivityStrip.h"
@@ -427,6 +430,63 @@ private Q_SLOTS:
         panel.setDatabase(nullptr);
         QVERIFY(!button()->isVisibleTo(&panel));
         rk::ui::ChatHub::instance().closeDatabase(fdb->dbId);
+    }
+
+    // The Artifacts button opens what the agent saved: a viewer by kind (Markdown, highlighted code, hex), Copy for
+    // text, and a card in the chat that opens its artifact.
+    void artifactsPageShowsWhatWasSaved() {
+        auto h = std::make_unique<UiHost>();
+        h->dbPath = dir.path() + "/artifacts.bndb";
+        const auto adb = rk::DbContext::create(std::move(h));
+        rk::PanelCore panel;
+        panel.resize(1200, 700);
+        panel.show();
+        panel.setDatabase(adb);
+        const QString tip = QStringLiteral("Artifacts: reports, rules, scripts and payloads the agent saved for this database");
+        QToolButton* button = nullptr;
+        for (QToolButton* b : panel.findChildren<QToolButton*>())
+            if (b->toolTip() == tip) button = b;
+        QVERIFY(button && button->isVisibleTo(&panel));
+
+        QString error;
+        auto save = [&](const QString& name, const QString& kind, const QByteArray& data) {
+            rk::SavedArtifact a;
+            a.name = name;
+            a.kind = kind;
+            return adb->artifactStore->save(a, data, &error)->id;
+        };
+        const QString report = save("summary.md", "report", "# Loader\n\nIt decrypts **RC4**.");
+        const QString rule = save("loader.yar", "yara", "rule loader { strings: $a = { 6A 40 } condition: $a }");
+        const QString blob = save("stage2.bin", "payload", QByteArray("MZ\x90\x00\x03", 5));
+        QVERIFY2(rktest::waitFor([&] { return button->text().endsWith(QLatin1String(" 3")); }, 5000), qPrintable(button->text()));
+
+        auto* page = panel.findChild<rk::ui::ArtifactsPage*>();
+        auto* composer = panel.findChild<rk::ui::Composer*>();
+        QVERIFY(page && composer);
+        button->click();
+        QVERIFY(page->isVisibleTo(&panel));
+        QVERIFY(!composer->isVisibleTo(&panel));
+        QCOMPARE(page->selectedId(), blob);  // newest first
+        QCOMPARE(page->viewerKind(), QStringLiteral("hex"));
+        QVERIFY(panel.findChild<QPlainTextEdit*>(QStringLiteral("artifactsHex"))->toPlainText().startsWith(QLatin1String("00000000  4d 5a 90 00 03")));
+        QVERIFY(!panel.findChild<QPushButton*>(QStringLiteral("artifactsCopy"))->isEnabled());
+        page->selectArtifact(rule);
+        QCOMPARE(page->viewerKind(), QStringLiteral("code"));
+        panel.findChild<QPushButton*>(QStringLiteral("artifactsCopy"))->click();
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("rule loader { strings: $a = { 6A 40 } condition: $a }"));
+        page->selectArtifact(report);
+        QCOMPARE(page->viewerKind(), QStringLiteral("text"));
+        QVERIFY(panel.findChild<QTextBrowser*>(QStringLiteral("artifactsMarkdown"))->toPlainText().contains(QLatin1String("It decrypts RC4.")));
+
+        // back to the chat, then the artifact's card brings the page back at it
+        button->click();
+        QVERIFY(composer->isVisibleTo(&panel));
+        Q_EMIT transcript(&panel)->openRequested(QStringLiteral("artifact"), rule);
+        QVERIFY(page->isVisibleTo(&panel));
+        QCOMPARE(page->selectedId(), rule);
+        panel.setDatabase(nullptr);
+        QVERIFY(!button->isVisibleTo(&panel));
+        rk::ui::ChatHub::instance().closeDatabase(adb->dbId);
     }
 
     // a subagent's conversation opens like a chat (its run so far, then live), the switcher lists it under its chat,

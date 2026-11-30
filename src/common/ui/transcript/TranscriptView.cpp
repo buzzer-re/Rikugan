@@ -23,6 +23,7 @@
 #include <QTextTable>
 #include <QUrl>
 
+#include "common/agent/ArtifactStore.h"
 #include "common/tools/Tool.h"
 #include "common/ui/Syntax.h"
 #include "common/ui/Theme.h"
@@ -315,7 +316,7 @@ QString resolvedLine(const TranscriptItem& it) {
 
 class TranscriptDelegate : public QStyledItemDelegate {
 public:
-    enum class HitKind { None, Chip, Link, Expand, Undo, Agent, Text, Detail, Group };
+    enum class HitKind { None, Chip, Link, Expand, Undo, Agent, Text, Detail, Group, Open };
     struct Hit {
         HitKind kind = HitKind::None;
         QString value;
@@ -402,9 +403,18 @@ public:
             for (int i = 0; i < l.agents.size() && i < it.agents.size(); ++i)
                 if (l.agents[i].contains(pos)) return {HitKind::Agent, it.agents[i].id};
         }
+        // a finding's address navigates, the rest of its header opens it on the Findings page; an artifact's header
+        // opens it on the Artifacts page
         if (it.kind == ItemKind::Finding && l.header.contains(pos)) {
             const QString a = str(it.payload, "address");
-            if (!a.isEmpty()) return {HitKind::Chip, a};
+            const int addrLeft = l.header.right() - QFontMetrics(theme().monoSmall).horizontalAdvance(a) - 4;
+            if (!a.isEmpty() && pos.x() >= addrLeft) return {HitKind::Chip, a};
+            const QString id = str(it.payload, "findingId");
+            if (!id.isEmpty()) return {HitKind::Open, QStringLiteral("finding:") + id};
+        }
+        if (it.kind == ItemKind::Artifact && l.header.contains(pos)) {
+            const QString id = str(it.payload, "artifactId");
+            if (!id.isEmpty()) return {HitKind::Open, QStringLiteral("artifact:") + id};
         }
         return {};
     }
@@ -566,6 +576,23 @@ private:
                 c.setCharFormat(text);
                 c.insertFragment(QTextDocumentFragment::fromMarkdown(v.isString() ? v.toString() : str(v.toObject(), "text"),
                                                                      QTextDocument::MarkdownDialectGitHub));
+            }
+            return;
+        }
+        case ItemKind::Artifact: {
+            // its name and what it is, as plain text: the model wrote them
+            QTextCursor c(d);
+            QTextCharFormat name;
+            name.setFont(t.mono);
+            name.setForeground(t.fg);
+            c.insertText(it.text, name);
+            const QString desc = str(it.payload, "description");
+            if (!desc.isEmpty()) {
+                c.insertBlock();
+                QTextCharFormat f;
+                f.setFont(t.uiSmall);
+                f.setForeground(t.fg2);
+                c.insertText(desc, f);
             }
             return;
         }
@@ -769,7 +796,8 @@ private:
             }
             break;
         }
-        case ItemKind::Finding: {
+        case ItemKind::Finding:
+        case ItemKind::Artifact: {
             l.header = QRect(L + 10, 6, W - 20, rowH);
             l.doc = withDoc(L + 10, l.header.bottom() + 1, W - 20);
             l.box = QRect(L, 3, W, l.doc.bottom() + 6 - 3);
@@ -1007,6 +1035,24 @@ private:
             p->setPen(t.accent);
             p->drawText(badge, Qt::AlignCenter, title);
             if (!l.doc.isEmpty()) drawDoc(p, docFor(it, l.doc.width()), l.doc.topLeft(), t.fg2);
+            return;
+        }
+        case ItemKind::Artifact: {
+            const QColor bar = t.workspace;
+            roundRect(p, l.box, t.bg2, t.line);
+            p->fillRect(QRect(l.box.left(), l.box.top() + 3, 3, l.box.height() - 6), bar);
+            QFont f = t.uiSmall;
+            f.setWeight(QFont::DemiBold);
+            p->setFont(f);
+            p->setPen(bar);
+            p->drawText(l.header, Qt::AlignLeft | Qt::AlignVCenter,
+                        QStringLiteral("\u25A4 ") + str(it.payload, "artifactId") + QStringLiteral(" \u00b7 ") + it.title);
+            p->setFont(t.uiSmall);
+            p->setPen(t.fg3);
+            const QString facts = humanSize(qint64(it.payload.value(QLatin1String("size")).toDouble())) + QStringLiteral("  \u00b7  ") +
+                                  QObject::tr("open");
+            p->drawText(l.header, Qt::AlignRight | Qt::AlignVCenter, facts);
+            drawDoc(p, docFor(it, l.doc.width()), l.doc.topLeft(), t.fg);
             return;
         }
         case ItemKind::Finding: {
@@ -1564,6 +1610,9 @@ void TranscriptView::activate(const QModelIndex& index, const QPoint& pos) {
     case TranscriptDelegate::HitKind::Agent:
         if (!h.value.isEmpty()) Q_EMIT agentActivated(h.value);
         return;
+    case TranscriptDelegate::HitKind::Open:
+        Q_EMIT openRequested(h.value.section(QLatin1Char(':'), 0, 0), h.value.section(QLatin1Char(':'), 1));
+        return;
     default:
         return;
     }
@@ -1602,6 +1651,7 @@ void TranscriptView::mouseMoveEvent(QMouseEvent* e) {
         case TranscriptDelegate::HitKind::Expand:
         case TranscriptDelegate::HitKind::Undo:
         case TranscriptDelegate::HitKind::Agent:
+        case TranscriptDelegate::HitKind::Open:
         case TranscriptDelegate::HitKind::Group: shape = Qt::PointingHandCursor; break;
         case TranscriptDelegate::HitKind::Text:
         case TranscriptDelegate::HitKind::Detail: shape = Qt::IBeamCursor; break;
