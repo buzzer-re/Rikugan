@@ -1,3 +1,4 @@
-# The omc (oh-my-c) commit Rikugan builds against in CI and the release: omc v19.1.1, the first release with libomc
-# API 2 (omc_set_result_filter). build-tools/ci.sh omc checks it out.
-3011e62ad363447f92c0d6447ab55b3d564cd324
+# The omc (oh-my-c) commit Rikugan builds against in CI and the release: libomc API 2 (omc_set_result_filter), the
+# settings tree that readers on other threads can hold, and the RPC IRC bridge (set_irc_bridge, irc_deliver) that
+# rooms use. build-tools/ci.sh omc checks it out.
+041a0f987c8e6cb0dfd11e8f45f45a83097dbd48
