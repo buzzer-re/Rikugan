@@ -37,6 +37,9 @@ struct OmcOptions {
     // the session's name, set when it opens; empty: omc names it after its first exchange (a chat). Every session
     // that is not a chat sets one, so omc spends no model call naming it.
     QString title;
+    // omc's IRC bridge (set_irc_bridge): messages to addresses omc's registry does not know (`agent://#room`, another
+    // database's name) come to the listener as irc_outgoing frames, answered with irc_outgoing_result (IrcBridge.h)
+    bool ircBridge = false;
 };
 
 // Receives what omc sends. Called on omc threads; must return quickly and never call back into the

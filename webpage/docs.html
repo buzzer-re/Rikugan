@@ -275,6 +275,7 @@ td code{font-size:.82rem}
       <li><a href="#memory">Persistent Memory</a></li>
       <li><a href="#findings">Findings</a></li>
       <li><a href="#artifacts">Artifacts</a></li>
+      <li><a href="#rooms">Rooms</a></li>
       <li><a href="#profiles">Profiles</a></li>
     </ul>
   </div>
@@ -615,6 +616,10 @@ Task: &lt;instruction for the agent&gt;
 <h2 id="artifacts">Artifacts</h2>
 <p>What the agent makes for you to keep is saved as an artifact of the database: a report, a YARA rule, a decryption script, an extracted configuration, or bytes carved out of the binary. Each one is stored once and never changed, with its SHA-256. The Artifacts button in the header lists them and shows each one in its own way, Markdown for reports, highlighted code for scripts and rules, a hex view for bytes. From there you can copy it, export it, show it in its folder, or delete it. In Binary Ninja, carved bytes can be opened in a new tab to analyse them on their own. A saved artifact also shows as a card in the chat that opens it.</p>
 
+<h2 id="rooms">Rooms</h2>
+<p>In Binary Ninja, when several binaries are open in tabs, their agents can talk to each other. Each open database has an address, its file name (with <code>-2</code> added when two open files share a name), and <code>list_databases</code> shows it. An agent asks another database a question by sending it a message, and that database answers with a read-only agent of its own that looks at its binary and replies into the asking chat. A dropper can ask its payload where the configuration is decrypted, and the payload's database answers with the address it found.</p>
+<p>A room is a shared thread with a name starting with <code>#</code>, such as <code>#loader-family</code>. An agent posts a finding or a question there, and every other open database reads it and answers in the room when its binary has something to say. The Rooms button in the header shows each room with its members and new messages, and you can post there yourself to ask all open databases at once. Answers never start new rounds of questions, so the databases cannot keep each other busy. Settings, Behavior turns automatic answers in rooms off. Rooms are kept in <code>~/.rikugan/rooms/</code> and stay there for later sessions.</p>
+<p>Messages between databases need no permission card. What one binary says reaches another binary's agent as data, with the same filtering as any tool result.</p>
 <h2 id="profiles">Profiles</h2>
 <p>Profiles control what data reaches the model and which tools it may use. <code>default</code> and <code>private</code> are built in, and you can create, clone or delete your own in Settings &rarr; Profiles.</p>
 <ul>
@@ -706,6 +711,7 @@ Task: &lt;instruction for the agent&gt;
     <tr><td><code>~/.rikugan/scratch/&lt;db id&gt;/</code></td><td>Agent working directory, saved oversized tool results, attached files (<code>attachments/</code>)</td></tr>
     <tr><td><code>&lt;database dir&gt;/RIKUGAN.md</code></td><td>Persistent memory</td></tr>
     <tr><td><code>&lt;database dir&gt;/notes/</code></td><td>Research notes</td></tr>
+    <tr><td><code>~/.rikugan/rooms/&lt;room&gt;/</code></td><td>A room's members (<code>room.json</code>) and its messages (<code>messages.jsonl</code>)</td></tr>
     <tr><td><code>~/.rikugan/logs/</code></td><td>Crash logs (<code>crash-log-&lt;date&gt;-&lt;time&gt;-&lt;pid&gt;.log</code>); a crash in Rikugan also saves <code>&lt;database&gt;.rikugan-recovered.&lt;ext&gt;</code> beside each open database, leaving the database itself untouched</td></tr>
   </table>
 </div>

@@ -237,6 +237,8 @@ void ChatSession::openSession() {
     o.systemPrompt = buildSystemPrompt(*db_, *ctx_, builtin);
     o.builtinTools = builtin;
     o.hostTools = chatHostTools(*ctx);
+    // rooms and questions to the other databases open here (IrcBridge.h), for the chats themselves
+    o.ircBridge = irc::enabled() && ctx_->depth == 0;
     // a name the user chose (or a fork's) is the session's too; otherwise omc names it after the first exchange
     if (entry_.titleByUser) o.title = entry_.title;
 

@@ -45,6 +45,8 @@ struct RikuganConfig {
     int smoothStreamingMs = 100;
     // Each new finding is checked by a read-only agent (FindingVerifier) on verifierModel, empty: the chat's model.
     bool verifyFindings = true;
+    // A post in a room is read by the other databases open here, whose read-only agents answer when they can.
+    bool roomsAutoAnswer = true;
     QString verifierModel;
     QStringList disabledSkills;
     QString activeProfile = QStringLiteral("default");

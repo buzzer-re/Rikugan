@@ -28,6 +28,7 @@ private:
     QCheckBox* smoothStreaming_ = nullptr;
     QSpinBox* smoothMs_ = nullptr;
     QCheckBox* verifyFindings_ = nullptr;
+    QCheckBox* roomsAutoAnswer_ = nullptr;
     QCheckBox* filesystem_ = nullptr;
     QCheckBox* shell_ = nullptr;
     QCheckBox* approveMutations_ = nullptr;

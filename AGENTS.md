@@ -42,7 +42,8 @@ src/common/
                           Databases (every open database; Binary Ninja's tab opener), SessionListener, Notebook (a
                           database's findings), FindingVerifier (checks each new finding with a read-only agent),
                           ArtifactStore (a database's saved artifacts), ChangeNotifier (the stores' UI-thread signal),
-                          Mentions (composer @-mentions), Attachments (files sent with a message)
+                          Mentions (composer @-mentions), Attachments (files sent with a message), Rooms (the rooms'
+                          logs), IrcBridge (questions and rooms between this process's databases, RoomResponder)
   mcp/                    McpClient (streamable HTTP, for the host's own MCP server)
   security/               Sanitize (injection markers, IOC redaction)
   config/                 RikuganConfig (~/.rikugan/config.json), Profile, Paths, ConnectionTest (a custom connection's
@@ -52,8 +53,8 @@ src/common/
                           transcript/ (TranscriptModel reducer, TranscriptView + delegate, Cards);
                           console/ (ConsoleHeader, ActivityStrip, Composer, Palette, ModelPicker, StatusLine,
                           AgentsPanel, LoginSheet, GetStarted, HostMcpBar, ChatManager); tools/ (bulk renamer page);
-                          findings/ (the Findings page) and artifacts/ (the Artifacts page), opened by the header's
-                          page buttons; settings/; ChatHub (every live chat, outside the panels)
+                          findings/ (the Findings page), artifacts/ (the Artifacts page) and rooms/ (the Rooms page),
+                          opened by the header's page buttons; settings/; ChatHub (every live chat, outside the panels)
   util/                   Files, Env (environment shared with libomc, home folder), Log, Embedded, CrashGuard,
                           ModuleLifetime, ModulePath (the plugin's own file), SystemTool (the OS's curl and tar)
 src/binja/                Plugin.cpp (sidebar, notifications, commands), host/ (BnHost, Python, BnHostMcp), tools/
@@ -213,6 +214,8 @@ which waits for Binary Ninja's asynchronous `OnAfterOpenFile`).
   immutable, with its sha256, at most 64 MB each and 2 GB per database. `save_artifact` takes text, a file inside the
   session's working directory (canonical paths: no `..` or symlink leads out), or bytes of the database. The index
   names only a file inside `items/`.
+- `~/.rikugan/rooms/<room>/` — a room's `room.json` (members) and `messages.jsonl` (append-only, written under
+  `.lock`, damaged lines skipped on read, posts cut at 16 KB). See Rooms below.
 - `~/.rikugan/logs/crash-log-<YYYYMMDD-HHMMSS>-<pid>.log` — crash logs (`util/CrashGuard.h`); a crash in Rikugan
   also saves `<database>.rikugan-recovered.<ext>` beside each open database. New threads call
   `crash::guardThread()` first.
@@ -252,6 +255,26 @@ registry.add(rk::ToolSpec{
   parameter defaults and the coercions the model needs. Report bad input with `throw rk::ToolError(...)` (the model
   sees `Error: ...`) or a returned message.
 - Results are text for the model; addresses print as `rk::hex(ea)`.
+
+## Rooms Between Databases
+
+Where one host process holds several databases (Binary Ninja's tabs: `databases::canOpenTab()`), a top-level chat's
+omc session is opened with `set_irc_bridge` (`OmcOptions::ircBridge`), omc's own peer messaging carried to the other
+databases. The model uses omc's addressing unchanged: `write agent://<database>` asks another database, `write
+agent://#<room>` posts in a room, `wait` collects answers. A database's address is its file name, `-2`, `-3` ... when
+two open ones share it (`irc::databaseAddress`, also shown by `list_databases`).
+
+- omc sends the addresses its registry does not know as `irc_outgoing`; `SessionListener` hands them to
+  `irc::outgoing`, which routes them on a thread of its own and answers `irc_outgoing_result` (omc waits 10 s).
+- A question goes to the target database's `RoomResponder` (owned by its `DbContext`, stopped in
+  `stopBackgroundWork`): one silent read-only subagent at a time with only the host tools, at most 8 queued, prompt
+  `prompts/agents/room_answer.md`. Its last message comes back into the asking session as `irc_deliver` from the
+  address the asker wrote, so its `wait` ends; a direct question always gets a reply.
+- A room post is stored (`RoomStore`) and, while `rooms_auto_answer` is on (Settings › Behavior, default on), every
+  other open database's responder reads it. An answer goes to the room and to the asker; `NO_ANSWER` stays silent.
+  Answers never fan out again, so two databases cannot keep each other talking. The Rooms page posts as "you".
+- Peer writes (`write` whose path is `agent://...`) need no permission card; every other write still asks.
+- Text from other databases passes `sanitize::stripInjectionMarkers` before a model sees it and is escaped on the page.
 
 ## Binary Ninja's MCP Server
 

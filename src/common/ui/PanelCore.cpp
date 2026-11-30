@@ -54,8 +54,10 @@
 #include "common/ui/console/StatusLine.h"
 #include "common/ui/console/UpdateBar.h"
 #include "common/ui/settings/SettingsDialog.h"
+#include "common/agent/IrcBridge.h"
 #include "common/ui/artifacts/ArtifactsPage.h"
 #include "common/ui/findings/FindingsPage.h"
+#include "common/ui/rooms/RoomsPage.h"
 #include "common/ui/tools/ToolsPanel.h"
 #include "common/ui/transcript/TranscriptModel.h"
 #include "common/ui/transcript/TranscriptView.h"
@@ -78,6 +80,7 @@ constexpr int kToolsPage = 1;  // bulk renamer
 constexpr int kSetupPage = 2;  // connect a model
 constexpr int kFindingsPage = 3;
 constexpr int kArtifactsPage = 4;
+constexpr int kRoomsPage = 5;
 const QString kOpenKey = QStringLiteral("!open");
 
 QString modelOf(const QJsonObject& state) {
@@ -114,8 +117,10 @@ struct PanelCore::Impl {
     GetStarted* setup = nullptr;
     FindingsPage* findings = nullptr;
     ArtifactsPage* artifacts = nullptr;
+    RoomsPage* rooms = nullptr;
     int unsettledFindings = 0;  // the header buttons' counts
     int artifactCount = 0;
+    int roomsUnread = 0;
     bool setupDismissed = false;  // "Not now": it comes back only when a prompt needs a model
     LoginSheet* login = nullptr;
     ModelPicker* picker = nullptr;
@@ -671,10 +676,11 @@ struct PanelCore::Impl {
     }
 
     void syncPageButtons() {
-        if (!findings || !artifacts) return;
+        if (!findings || !artifacts || !rooms) return;
         const int page = pages->currentIndex();
         header->setPageButton(HeaderPage::Findings, unsettledFindings, page == kFindingsPage);
         header->setPageButton(HeaderPage::Artifacts, artifactCount, page == kArtifactsPage);
+        header->setPageButton(HeaderPage::Rooms, roomsUnread, page == kRoomsPage);
     }
 
     void onPageChanged(int index) {
@@ -685,6 +691,7 @@ struct PanelCore::Impl {
         agentBar->setVisible(chatChrome && !agentId.isEmpty());
         composer->setVisible(chatChrome);
         status->setVisible(chatChrome);
+        if (rooms) rooms->setShown(index == kRoomsPage);
         syncPageButtons();
         if (setupShown) {
             mcpBar->hide();
@@ -894,6 +901,7 @@ struct PanelCore::Impl {
         action(QStringLiteral("renamer"), QStringLiteral("\u2630"), QObject::tr("Bulk renamer"));
         action(QStringLiteral("findings"), QStringLiteral("\u25C6"), QObject::tr("Findings"));
         action(QStringLiteral("artifacts"), QStringLiteral("\u25A4"), QObject::tr("Artifacts"));
+        if (irc::enabled()) action(QStringLiteral("rooms"), QStringLiteral("#"), QObject::tr("Rooms"));
         action(QStringLiteral("settings"), QStringLiteral("\u2638"), QObject::tr("Settings"));
         action(QStringLiteral("update"), QStringLiteral("\u21BB"), QObject::tr("Check for updates"));
         for (const CommandInfo& ci : CommandRouter::catalog()) {
@@ -941,6 +949,7 @@ struct PanelCore::Impl {
         else if (a == QLatin1String("renamer")) pages->setCurrentIndex(kToolsPage);
         else if (a == QLatin1String("findings")) togglePage(kFindingsPage);
         else if (a == QLatin1String("artifacts")) togglePage(kArtifactsPage);
+        else if (a == QLatin1String("rooms") && irc::enabled()) togglePage(kRoomsPage);
         else if (a == QLatin1String("settings")) q->openSettings();
         else if (a == QLatin1String("update")) update::Updater::instance().check(true);
     }
@@ -1031,6 +1040,8 @@ void PanelCore::Impl::build() {
     pages->addWidget(findings);  // kFindingsPage
     artifacts = new ArtifactsPage(pages);
     pages->addWidget(artifacts);  // kArtifactsPage
+    rooms = new RoomsPage(pages);
+    pages->addWidget(rooms);  // kRoomsPage
     QObject::connect(pages, &QStackedWidget::currentChanged, q, [this](int i) { onPageChanged(i); });
     layout->addWidget(pages, 1);
     layout->addWidget(strip);
@@ -1060,7 +1071,7 @@ void PanelCore::Impl::build() {
     QObject::connect(header, &ConsoleHeader::agentsRequested, q, [this] { toggleAgents(!agents->isVisible()); });
     QObject::connect(header, &ConsoleHeader::renamerRequested, q, [this] { pages->setCurrentIndex(kToolsPage); });
     QObject::connect(header, &ConsoleHeader::pageRequested, q, [this](HeaderPage p) {
-        togglePage(p == HeaderPage::Findings ? kFindingsPage : kArtifactsPage);
+        togglePage(p == HeaderPage::Findings ? kFindingsPage : p == HeaderPage::Artifacts ? kArtifactsPage : kRoomsPage);
     });
     QObject::connect(view, &TranscriptView::openRequested, q, [this](const QString& kind, const QString& id) { openItem(kind, id); });
     QObject::connect(header, &ConsoleHeader::settingsRequested, q, [this] { q->openSettings(); });
@@ -1197,6 +1208,11 @@ void PanelCore::Impl::build() {
         artifactCount = n;
         syncPageButtons();
     });
+    QObject::connect(rooms, &RoomsPage::backRequested, q, [this] { leavePage(); });
+    QObject::connect(rooms, &RoomsPage::unreadChanged, q, [this](int n) {
+        roomsUnread = n;
+        syncPageButtons();
+    });
     // a closed picker gives the keyboard back to the composer (the panel's shortcuts need focus inside it)
     for (PalettePopup* p : {palette, switcher, static_cast<PalettePopup*>(picker)})
         QObject::connect(p, &PalettePopup::dismissed, q, [this] {
@@ -1257,8 +1273,8 @@ void PanelCore::setDatabase(std::shared_ptr<DbContext> db) {
     d->tools->setDatabase(d->db);
     d->findings->setDatabase(d->db);
     d->artifacts->setDatabase(d->db);
-    d->header->setPageButtonsShown(bool(d->db));
-    if (!d->db && (d->pages->currentIndex() == kFindingsPage || d->pages->currentIndex() == kArtifactsPage)) d->leavePage();
+    d->header->setPageButtonsShown(bool(d->db), irc::enabled());
+    if (!d->db && d->pages->currentIndex() >= kFindingsPage) d->leavePage();
     d->composer->setCommands(CommandRouter::catalog());
     d->loadBinarySummary();
     if (d->db) d->picker->refresh();  // friendly model names for the pill

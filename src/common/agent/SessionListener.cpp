@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 
+#include "common/agent/IrcBridge.h"
 #include "common/security/Sanitize.h"
 #include "common/tools/ToolDispatcher.h"
 #include "common/tools/ToolRegistry.h"
@@ -38,6 +39,16 @@ void SessionListener::onFrame(std::string_view type, const std::string& json) {
             }
             if (s && ctx_->permissions->intercept(f, s, ctx_->subagentId)) return;
         }
+    }
+    // a peer message to a room or another database (omc's IRC bridge): routed off this thread, answered on the session
+    if (type == "irc_outgoing" && ctx_) {
+        std::weak_ptr<OmcSession> s;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            s = session_;
+        }
+        irc::outgoing(ctx_, s, QJsonDocument::fromJson(QByteArray::fromRawData(json.data(), qsizetype(json.size()))).object());
+        return;
     }
     FrameFn fn;
     {

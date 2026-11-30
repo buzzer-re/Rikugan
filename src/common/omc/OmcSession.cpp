@@ -129,6 +129,7 @@ void OmcSession::openOnWorker() {
     request(QJsonObject{{"type", "set_event_filter"}, {"events", events}, {"messageUpdates", "delta"}});
     if (!opts_.hostTools.isEmpty()) request(QJsonObject{{"type", "set_host_tools"}, {"tools", opts_.hostTools}});
     if (!opts_.title.isEmpty()) request(QJsonObject{{"type", "set_session_name"}, {"name", opts_.title}});
+    if (opts_.ircBridge) request(QJsonObject{{"type", "set_irc_bridge"}, {"enabled", true}});
     refreshState();
 }
 

@@ -93,6 +93,9 @@ QString buildSystemPrompt(DbContext& db, const ChatContext& chat, const QStringL
     }
     if (builtinTools.contains(QStringLiteral("bash"))) parts << piece("prompts/system/shell.md");
     if (chatToolVisible(chat, QStringLiteral("open_database"))) parts << piece("prompts/system/databases.md");
+    // rooms and questions to the other databases open here go through omc's peer messages: `write agent://...`
+    if (irc::enabled() && chat.depth == 0 && builtinTools.contains(QStringLiteral("write")))
+        parts << render(piece("prompts/system/rooms.md"), {{"address", irc::databaseAddress(db)}});
     if (db.hostMcp.load() && HostMcp::instance().toolCount() > 0)
         parts << render(piece("prompts/system/host_mcp.md"), {{"server", HostMcp::instance().serverName()}});
 

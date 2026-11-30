@@ -22,8 +22,10 @@
 #include "FakeHost.h"
 #include "TestEnv.h"
 #include "common/agent/ChatSession.h"
+#include "common/agent/Databases.h"
 #include "common/agent/DbContext.h"
 #include "common/agent/Notebook.h"
+#include "common/agent/Rooms.h"
 #include "common/agent/Subagents.h"
 #include "common/config/RikuganConfig.h"
 #include "common/ui/PanelCore.h"
@@ -35,6 +37,7 @@
 #include "common/ui/transcript/Cards.h"
 #include "common/ui/transcript/TranscriptView.h"
 #include "common/ui/artifacts/ArtifactsPage.h"
+#include "common/ui/rooms/RoomsPage.h"
 #include "common/config/Paths.h"
 #include "common/omc/ServiceSession.h"
 #include "common/ui/console/ActivityStrip.h"
@@ -487,6 +490,46 @@ private Q_SLOTS:
         panel.setDatabase(nullptr);
         QVERIFY(!button->isVisibleTo(&panel));
         rk::ui::ChatHub::instance().closeDatabase(adb->dbId);
+    }
+
+    // The Rooms button shows only where the host holds several databases, counts posts that arrived while the page
+    // was hidden, and opens the rooms as a page of their own.
+    void roomsButtonFollowsTabs() {
+        rk::RoomStore::instance().setRoot(dir.path() + "/rooms");
+        rk::PanelCore panel;
+        panel.resize(1200, 700);
+        panel.show();
+        panel.setDatabase(db);
+        const QString tip = QStringLiteral("Rooms: where the databases open here share findings and answer each other");
+        QToolButton* button = nullptr;
+        for (QToolButton* b : panel.findChildren<QToolButton*>())
+            if (b->toolTip() == tip) button = b;
+        QVERIFY(button && !button->isVisibleTo(&panel));  // IDA: one database, no rooms
+        rk::databases::setTabOpener([](const QString&, const std::shared_ptr<rk::CancelToken>&, QString*) { return nullptr; });
+        panel.setDatabase(nullptr);
+        panel.setDatabase(db);
+        QVERIFY(button->isVisibleTo(&panel));
+
+        rk::RoomMessage m;
+        m.room = "ui-room";
+        m.from = "payload.bin";
+        m.body = "the key is at 0x40a000";
+        QString error;
+        QVERIFY(rk::RoomStore::instance().post(m, &error));
+        QVERIFY2(rktest::waitFor([&] { return button->text().endsWith(QLatin1String(" 1")); }, 5000), qPrintable(button->text()));
+        auto* page = panel.findChild<rk::ui::RoomsPage*>();
+        auto* composer = panel.findChild<rk::ui::Composer*>();
+        QVERIFY(page && composer);
+        button->click();
+        QVERIFY(page->isVisibleTo(&panel));
+        QVERIFY(!composer->isVisibleTo(&panel));
+        QVERIFY(rktest::waitFor([&] { return button->text() == QLatin1String("Rooms"); }, 5000));  // read
+        QCOMPARE(page->selectedRoom(), QStringLiteral("ui-room"));
+        QVERIFY(page->streamText().contains(QLatin1String("the key is at 0x40a000")));
+        button->click();
+        QVERIFY(composer->isVisibleTo(&panel));
+        rk::databases::setTabOpener(nullptr);
+        rk::RoomStore::instance().setRoot({});
     }
 
     // a subagent's conversation opens like a chat (its run so far, then live), the switcher lists it under its chat,

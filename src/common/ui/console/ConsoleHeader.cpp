@@ -34,9 +34,7 @@ ConsoleHeader::ConsoleHeader(QWidget* parent) : QWidget(parent) {
         b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         b->setIconSize(QSize(12, 12));
         b->setCursor(Qt::PointingHandCursor);
-        b->setToolTip(i == int(HeaderPage::Findings)
-                          ? tr("Findings: what the agent established about this binary, each checked against it")
-                          : tr("Artifacts: reports, rules, scripts and payloads the agent saved for this database"));
+        b->setToolTip(pageTip(HeaderPage(i)));
         b->hide();  // until a database shows
         row->addWidget(b);
         connect(b, &QToolButton::clicked, this, [this, i] { Q_EMIT pageRequested(HeaderPage(i)); });
@@ -116,7 +114,7 @@ void ConsoleHeader::fit() {
         const PageButton& p = pages_[size_t(i)];
         const QString count = p.count ? QString::number(p.count) : QString();
         if (!words) return count;
-        const QString name = i == int(HeaderPage::Findings) ? tr("Findings") : tr("Artifacts");
+        const QString name = pageName(HeaderPage(i));
         return count.isEmpty() ? name : name + QLatin1Char(' ') + count;
     };
     for (int i = 0; i < kHeaderPages; ++i) pages_[size_t(i)].button->setText(label(i, true));
@@ -167,9 +165,27 @@ void ConsoleHeader::setPageButton(HeaderPage page, int count, bool open) {
     restyle();
 }
 
-void ConsoleHeader::setPageButtonsShown(bool shown) {
-    for (const PageButton& p : pages_) p.button->setVisible(shown);
+void ConsoleHeader::setPageButtonsShown(bool shown, bool rooms) {
+    for (int i = 0; i < kHeaderPages; ++i) pages_[size_t(i)].button->setVisible(shown && (rooms || i != int(HeaderPage::Rooms)));
     fit();
+}
+
+QString ConsoleHeader::pageName(HeaderPage p) {
+    switch (p) {
+    case HeaderPage::Findings: return tr("Findings");
+    case HeaderPage::Artifacts: return tr("Artifacts");
+    case HeaderPage::Rooms: return tr("Rooms");
+    }
+    return {};
+}
+
+QString ConsoleHeader::pageTip(HeaderPage p) {
+    switch (p) {
+    case HeaderPage::Findings: return tr("Findings: what the agent established about this binary, each checked against it");
+    case HeaderPage::Artifacts: return tr("Artifacts: reports, rules, scripts and payloads the agent saved for this database");
+    case HeaderPage::Rooms: return tr("Rooms: where the databases open here share findings and answer each other");
+    }
+    return {};
 }
 
 QWidget* ConsoleHeader::titleButton() const { return title_; }
@@ -188,7 +204,8 @@ void ConsoleHeader::restyle() {
         const PageButton& p = pages_[size_t(i)];
         const QColor c = p.open ? t.accent : t.fg2;
         p.button->setFont(t.uiSmall);
-        p.button->setIcon(kindIcon(i == int(HeaderPage::Findings) ? QStringLiteral("finding") : QStringLiteral("workspace"), c));
+        static const char* const kIcons[kHeaderPages] = {"finding", "workspace", "room"};
+        p.button->setIcon(kindIcon(QString::fromLatin1(kIcons[i]), c));
         pageColours += QStringLiteral("#rk_header #rk_page_%1 { color: %2; }").arg(i).arg(c.name());
     }
     mcp_->setFont(t.uiSmall);

@@ -203,6 +203,22 @@ void paintKind(QPainter& p, const QString& kind, const QColor& c, int s) {
         d.closeSubpath();
         p.setBrush(c);
         p.drawPath(d);
+    } else if (kind == QLatin1String("room")) {  // a speech bubble with a '#': a room
+        QPainterPath tail;
+        tail.moveTo(3.8, s - 4.5);
+        tail.lineTo(3, s - 1.5);
+        tail.lineTo(7.5, s - 4.5);
+        tail.closeSubpath();
+        QPainterPath bubble;
+        bubble.addRoundedRect(QRectF(1.5, 1.5, s - 3, s - 6), 3, 3);
+        p.drawPath(bubble.united(tail));
+        QPen thin(c, 1.1);
+        p.setPen(thin);
+        const double top = 3.8, bottom = s - 6.3, x1 = m - 1.3, x2 = m + 1.6;
+        p.drawLine(QPointF(x1 + 0.4, top), QPointF(x1 - 0.4, bottom));
+        p.drawLine(QPointF(x2 + 0.4, top), QPointF(x2 - 0.4, bottom));
+        p.drawLine(QPointF(m - 3.2, top + 1.6), QPointF(m + 3.4, top + 1.6));
+        p.drawLine(QPointF(m - 3.4, bottom - 1.6), QPointF(m + 3.2, bottom - 1.6));
     } else {  // agent: three linked nodes
         const QPointF a(m, 3.5), b(3.5, s - 3.5), d(s - 3.5, s - 3.5);
         p.drawLine(a, b);

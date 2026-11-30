@@ -106,13 +106,15 @@ ToolResult spawnSubagent(ToolCall& call) {
 QString databaseLine(const DbContext& db, const QString& self) {
     const QString path = db.host->databasePath().isEmpty() ? db.host->inputPath() : db.host->databasePath();
     QString line = QStringLiteral("- %1  %2  (%3)").arg(db.dbId, QFileInfo(path).fileName(), path);
+    // the address peer messages and rooms use (agent://<address>)
+    if (irc::enabled()) line += QStringLiteral("  address %1").arg(irc::databaseAddress(db));
     if (db.dbId == self) line += QStringLiteral("  [this chat's database]");
     return sanitize::stripInjectionMarkers(line);
 }
 
 ToolResult listDatabases(ToolCall& call) {
     ChatContext& chat = chatOf(call);
-    QStringList lines{QStringLiteral("Open databases (id, file, path):")};
+    QStringList lines{QStringLiteral("Open databases (id, file, path%1):").arg(irc::enabled() ? QStringLiteral(", address") : QString())};
     for (const auto& db : databases::all()) lines << databaseLine(*db, chat.dbId);
     return ToolResult::ok(lines.join(QLatin1Char('\n')));
 }

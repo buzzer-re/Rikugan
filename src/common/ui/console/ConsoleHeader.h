@@ -13,8 +13,8 @@ QT_FORWARD_DECLARE_CLASS(QToolButton)
 namespace rk::ui {
 
 // The database's pages the header opens, each with a button and a count.
-enum class HeaderPage { Findings = 0, Artifacts = 1 };
-constexpr int kHeaderPages = 2;
+enum class HeaderPage { Findings = 0, Artifacts = 1, Rooms = 2 };
+constexpr int kHeaderPages = 3;
 
 class ConsoleHeader : public QWidget {
     Q_OBJECT
@@ -31,9 +31,12 @@ public:
     // (`full` false), or takes that tab back to the sidebar (`full` true).
     void setWindowToggle(bool shown, bool full);
     // A page button: its count (shown in its label when there is room; Findings counts what is not settled yet,
-    // Artifacts every artifact) and whether that page is open.
+    // Artifacts every artifact, Rooms the messages not read yet) and whether that page is open.
     void setPageButton(HeaderPage page, int count, bool open);
-    void setPageButtonsShown(bool shown);  // only with a database
+    // Only with a database; Rooms only where the host holds several databases (IrcBridge.h).
+    void setPageButtonsShown(bool shown, bool rooms);
+    static QString pageName(HeaderPage p);
+    static QString pageTip(HeaderPage p);
     QWidget* titleButton() const;
 
 Q_SIGNALS:

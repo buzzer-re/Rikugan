@@ -12,6 +12,7 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include "common/agent/IrcBridge.h"
 #include "common/config/Paths.h"
 #include "common/update/Updater.h"
 
@@ -97,6 +98,15 @@ BehaviorTab::BehaviorTab(const RikuganConfig& cfg, QWidget* parent) : QWidget(pa
                                    "another agent re-reads the binary to confirm or reject it, using the verifier "
                                    "model from the Provider tab. It can only read the database."));
     form->addRow(verifyFindings_);
+
+    roomsAutoAnswer_ = new QCheckBox(tr("Answer room posts with the other open databases"));
+    roomsAutoAnswer_->setObjectName(QStringLiteral("roomsAutoAnswer"));
+    roomsAutoAnswer_->setChecked(cfg.roomsAutoAnswer);
+    roomsAutoAnswer_->setToolTip(tr("When a chat or you post in a room, each other database open in Binary Ninja reads "
+                                    "the post with a read-only agent and answers when its binary can tell. Each answer "
+                                    "is a model run. Direct questions to a database are always answered."));
+    form->addRow(roomsAutoAnswer_);
+    roomsAutoAnswer_->setVisible(irc::enabled());  // rooms need several databases in one host
 
     filesystem_ = new QCheckBox(tr("Allow file access without asking (read, write, edit)"));
     filesystem_->setChecked(cfg.autoAllowFiles);
@@ -191,6 +201,7 @@ void BehaviorTab::apply(RikuganConfig& c) const {
     c.smoothStreaming = smoothStreaming_->isChecked();
     c.smoothStreamingMs = smoothMs_->value();
     c.verifyFindings = verifyFindings_->isChecked();
+    c.roomsAutoAnswer = roomsAutoAnswer_->isChecked();
     c.autoAllowFiles = filesystem_->isChecked();
     c.autoAllowCommands = shell_->isChecked();
     c.approveMutations = approveMutations_->isChecked();

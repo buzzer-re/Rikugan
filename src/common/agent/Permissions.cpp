@@ -12,6 +12,18 @@ namespace {
 
 constexpr char kTitlePrefix[] = "Allow tool: ";
 
+// omc's approval prompt for `write` lists "Path: <path>" and then "Content:" with the text: a write to agent:// is a
+// peer message (omc's bus, a room, another database: IrcBridge.h) and touches no file. The first Path line counts,
+// so content cannot pose as the path.
+bool isPeerMessage(const QString& tool, const QString& details) {
+    if (tool != QLatin1String("write")) return false;
+    for (const QString& line : details.split(QLatin1Char('\n'))) {
+        if (line.startsWith(QLatin1String("Content:"))) return false;
+        if (line.startsWith(QLatin1String("Path: "))) return line.mid(6).trimmed().startsWith(QLatin1String("agent://"));
+    }
+    return false;
+}
+
 }  // namespace
 
 std::optional<PermissionKind> permissionKindForTool(const QString& tool) {
@@ -66,6 +78,10 @@ bool PermissionState::intercept(const QJsonObject& frame, const std::shared_ptr<
     const std::optional<PermissionKind> kind = permissionKindForTool(tool);
     if (!kind) return false;  // a tool Rikugan does not gate: the generic dialog card handles it
     const QString id = frame.value(QStringLiteral("id")).toString();
+    if (isPeerMessage(tool, nl < 0 ? QString() : title.mid(nl + 1))) {
+        respond(session, id, true);
+        return true;
+    }
     if (granted(*kind)) {
         respond(session, id, true);
         return true;
