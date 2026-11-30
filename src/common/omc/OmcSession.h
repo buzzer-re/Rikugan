@@ -112,6 +112,7 @@ private:
     void handleEvent(const char* json);
     void run();
     void openOnWorker();
+    static std::mutex& settingsMutex();  // libomc's process-wide settings: creation vs. setup commands
     std::shared_ptr<OmcListener> listener() const;
 
     struct Waiter {

@@ -63,6 +63,17 @@ void OmcSession::post(std::function<void(OmcSession&)> job) {
     jobsCv_.notify_one();
 }
 
+// libomc keeps its settings in one process-wide tree. Its readers take no lock and keep pointers into the tree, and
+// creating a session rewrites it (app_create -> settings_set_runtime_quiet -> rebuild frees the old tree). So a
+// session being created while another one rebuilds its system prompt reads freed memory (seen under ASan: the
+// verifier opening while a chat opens). Session creation and the short setup commands that rebuild from settings
+// take this lock. A turn already running reads settings without it: that needs libomc's settings to stop freeing
+// trees a reader may hold.
+std::mutex& OmcSession::settingsMutex() {
+    static std::mutex mu;
+    return mu;
+}
+
 void OmcSession::openOnWorker() {
     QByteArray cwd = utf8(opts_.cwd), sdir = utf8(opts_.sessionDir), resume = utf8(opts_.resume),
                model = utf8(opts_.model), thinking = utf8(opts_.thinking), sys = utf8(opts_.systemPrompt);
@@ -93,10 +104,7 @@ void OmcSession::openOnWorker() {
     char* err = nullptr;
     omc_session* created = nullptr;
     {
-        // libomc's session setup rewrites process-wide settings (app_create -> settings_set_runtime_quiet):
-        // two sessions starting at once on different workers corrupt them
-        static std::mutex createMu;
-        std::lock_guard<std::mutex> g(createMu);
+        std::lock_guard<std::mutex> g(settingsMutex());
         created = omc_session_new(&o, &OmcSession::onEvent, this, &err);
     }
     {
@@ -218,7 +226,16 @@ QJsonObject OmcSession::request(QJsonObject cmd, int timeoutMs) {
     }
     {
         std::shared_lock<std::shared_mutex> g(sMu_);
-        if (s_) omc_send(s_, compactJson(cmd).constData());
+        if (s_) {
+            // a command that rebuilds the session from omc's process-wide settings must not run while another
+            // session is being created (which rewrites them): see settingsMutex
+            const QString type = cmd.value(QStringLiteral("type")).toString();
+            const bool readsSettings = type == QLatin1String("set_host_tools") || type == QLatin1String("set_event_filter") ||
+                                       type == QLatin1String("set_session_name") || type == QLatin1String("get_state");
+            std::unique_lock<std::mutex> settings(settingsMutex(), std::defer_lock);
+            if (readsSettings) settings.lock();
+            omc_send(s_, compactJson(cmd).constData());
+        }
     }
     std::unique_lock<std::mutex> lk(mu_);
     // closing ends the wait: a long request (a login waits up to 30 min) must not keep the worker from freeing the
