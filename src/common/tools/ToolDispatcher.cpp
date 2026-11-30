@@ -5,6 +5,7 @@
 #include <QJsonArray>
 
 #include "common/agent/ChatContext.h"
+#include "common/agent/Databases.h"
 #include "common/config/RikuganConfig.h"
 #include "common/host/Host.h"
 #include "common/omc/OmcSession.h"
@@ -159,9 +160,13 @@ void ToolDispatcher::runJob(const std::shared_ptr<ChatContext>& chat, const std:
     if (!token->cancelled()) session->sendControl(resultFrame(id, r.text, r.isError, r.details));
 }
 
-ToolResult ToolDispatcher::execute(ChatContext& chat, const QString& toolName, const QJsonObject& args,
+ToolResult ToolDispatcher::execute(ChatContext& chat, const QString& toolName, const QJsonObject& givenArgs,
                                    const QString& toolCallId, const std::shared_ptr<CancelToken>& token,
                                    const std::function<void(const QString&)>& update) {
+    // database_id (a read-only tool's optional argument): this chat's database when absent or its own id
+    const QString otherDb = givenArgs.value(QStringLiteral("database_id")).toString().trimmed();
+    QJsonObject args = givenArgs;
+    args.remove(QStringLiteral("database_id"));
     const ToolSpec* spec = chat.registry ? chat.registry->find(toolName) : nullptr;
     if (!spec || spec->has(Internal) || !chat.host)
         return ToolResult::error(QStringLiteral("Error: Unknown tool: %1").arg(toolName));
@@ -170,6 +175,19 @@ ToolResult ToolDispatcher::execute(ChatContext& chat, const QString& toolName, c
     if (chat.phaseReadOnly() && (spec->has(Mutating) || spec->has(Script)))
         return ToolResult::error(
             QStringLiteral("Error: Mutating tools are disabled during the %1 phase.").arg(chat.phase()));
+    if (!otherDb.isEmpty() && otherDb != chat.dbId) {
+        if (!databases::readableFromAnother(*spec))
+            return ToolResult::error(QStringLiteral("Error: %1 cannot run on another database; changes to another database "
+                                                    "go through a chat on that database")
+                                         .arg(toolName));
+        // another database's output passes this chat's filters like any tool result
+        ToolResult r = databases::runOn(otherDb, toolName, args, token);
+        r.text = sanitize::stripInjectionMarkers(r.text);
+        if (chat.profile.hasAnyIocFilter()) r.text = sanitize::stripIocs(r.text, chat.profile.iocFilters, chat.profile.customFilterRules);
+        r.text = capResult(r.text, spec->resultLimit, chat.artifactsDir, toolCallId);
+        r.details = QJsonObject{{"rikugan", QJsonObject{{"tool", toolName}, {"database", otherDb}}}};
+        return r;
+    }
     if (spec->has(RequiresDecompiler) && !chat.host->hasDecompiler())
         return ToolResult::error(QStringLiteral("Error: Tool %1 unavailable — requires: hexrays").arg(toolName));
 

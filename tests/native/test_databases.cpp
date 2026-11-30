@@ -9,6 +9,7 @@
 #include "common/agent/ChatContext.h"
 #include "common/agent/Databases.h"
 #include "common/agent/DbContext.h"
+#include "common/agent/ChatTools.h"
 #include "common/tools/ToolDispatcher.h"
 
 namespace {
@@ -101,6 +102,54 @@ private Q_SLOTS:
         QCOMPARE(rk::databases::find(other)->dbId, QString("dbs-opened"));  // by path too
         QVERIFY_THROWS_EXCEPTION(rk::ToolError, run("ask_database", {{"database", "dbs-mine"}, {"task", "x"}}));
 
+        rk::databases::setTabOpener(nullptr);
+    }
+
+    // database_id: a read-only tool runs on another tab's database with that database's tools; a change there, an
+    // unknown id or a chat tool is refused, and only the read-only tools offer the argument.
+    void readOnlyToolsReachAnotherTab() {
+        const auto mine = makeDb("dbs-a", touch("a.bndb"));
+        const auto other = makeDb("dbs-b", touch("b.bndb"));
+        for (const auto& db : {mine, other})
+            db->registry.add(rk::ToolSpec{"whoami", "test", "The database's id.", {}, 0, 20000, [id = db->dbId](rk::ToolCall&) {
+                                              return rk::ToolResult::ok(QStringLiteral("I am %1").arg(id));
+                                          }});
+        rk::ChatContext chat;
+        chat.dbId = mine->dbId;
+        chat.db = mine;
+        chat.host = mine->host.get();
+        chat.registry = &mine->registry;
+        chat.cache = &mine->cache;
+        auto token = std::make_shared<rk::CancelToken>();
+        auto exec = [&](const QString& tool, const QJsonObject& args) { return rk::ToolDispatcher::execute(chat, tool, args, {}, token); };
+
+        QCOMPARE(exec("whoami", {}).text, QStringLiteral("I am dbs-a"));
+        QCOMPARE(exec("whoami", {{"database_id", "dbs-b"}}).text, QStringLiteral("I am dbs-b"));
+        QCOMPARE(exec("whoami", {{"database_id", "dbs-a"}}).text, QStringLiteral("I am dbs-a"));
+        QVERIFY(exec("whoami", {{"database_id", "dbs-nope"}}).isError);
+        QVERIFY(exec("whoami", {{"database_id", other->host->databasePath()}}).isError);  // ids only, not paths
+        const rk::ToolResult rename = exec("rename_function", {{"address", "0x401000"}, {"new_name", "x"}, {"database_id", "dbs-b"}});
+        QVERIFY(rename.isError && rename.text.contains(QLatin1String("cannot run on another database")));
+        {
+            auto* h = static_cast<rktest::FakeHost*>(other->host.get());
+            std::lock_guard<std::mutex> g(h->mu);
+            QCOMPARE(h->names.value(0x401000), QStringLiteral("sub_401000"));
+        }
+        QVERIFY(exec("list_databases", {{"database_id", "dbs-b"}}).isError);
+
+        auto hasDbArg = [&](const QString& tool) {
+            for (const QJsonValue& v : rk::chatHostTools(chat))
+                if (v.toObject().value("name").toString() == tool)
+                    return v.toObject().value("parameters").toObject().value("properties").toObject().contains("database_id");
+            return false;
+        };
+        QVERIFY(!hasDbArg("whoami"));  // no other tabs can be reached without a tab opener
+        rk::databases::setTabOpener([](const QString&, const std::shared_ptr<rk::CancelToken>&, QString*) { return nullptr; });
+        QVERIFY(hasDbArg("whoami"));
+        QVERIFY(!hasDbArg("rename_function"));
+        QVERIFY(!hasDbArg("list_databases"));
+        chat.depth = 1;  // a subagent does not branch to other databases
+        QVERIFY(!hasDbArg("whoami"));
         rk::databases::setTabOpener(nullptr);
     }
 };

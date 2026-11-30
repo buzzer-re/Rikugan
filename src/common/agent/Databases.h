@@ -32,5 +32,11 @@ bool canOpenTab();
 // Opens `path` in a host tab (or returns the database already open for it).
 std::shared_ptr<DbContext> openTab(const QString& path, const std::shared_ptr<CancelToken>& token, QString* error);
 
+// A tool a chat may run on another database of this host (database_id): an analysis tool that only reads (not
+// Mutating, Script, Blocking, External or Internal, and not one of Rikugan's chat tools).
+bool readableFromAnother(const ToolSpec& spec);
+// Runs such a tool on database `dbId` (with that database's tools, under the active profile). Worker thread.
+ToolResult runOn(const QString& dbId, const QString& tool, const QJsonObject& args, const std::shared_ptr<CancelToken>& token);
+
 }  // namespace databases
 }  // namespace rk

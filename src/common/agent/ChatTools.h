@@ -14,7 +14,8 @@ void registerChatTools(ToolRegistry& registry);
 // Whether a chat's model is offered `name` (analysis tools: always; chat tools: by state).
 bool chatToolVisible(const ChatContext& chat, const QString& name);
 
-// set_host_tools "tools" for a chat in its current state (call between prompts to change mode-only tools).
+// set_host_tools "tools" for a chat in its current state (call between prompts to change mode-only tools). In a host
+// with other databases open (Binary Ninja's tabs), a chat's read-only analysis tools take an optional database_id.
 QJsonArray chatHostTools(const ChatContext& chat);
 
 // The header a new RIKUGAN.md starts with (save_memory, /modify plan persistence).

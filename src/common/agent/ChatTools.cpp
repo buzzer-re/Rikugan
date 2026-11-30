@@ -656,7 +656,23 @@ namespace rk {
 QJsonArray chatHostTools(const ChatContext& chat) {
     const auto specs = chat.registry->visible(chat.profile, chat.host->hasDecompiler(),
                                               [&](const QString& n) { return chatToolVisible(chat, n); });
-    return ToolRegistry::hostToolsJson(specs);
+    QJsonArray tools = ToolRegistry::hostToolsJson(specs);
+    // a chat that sees the host's other databases may read them with its read-only tools
+    if (chat.depth != 0 || !databases::canOpenTab()) return tools;
+    for (qsizetype i = 0; i < tools.size() && i < qsizetype(specs.size()); ++i) {
+        if (!databases::readableFromAnother(*specs[size_t(i)])) continue;
+        QJsonObject tool = tools[i].toObject();
+        QJsonObject schema = tool.value(QStringLiteral("parameters")).toObject();
+        QJsonObject props = schema.value(QStringLiteral("properties")).toObject();
+        props.insert(QStringLiteral("database_id"),
+                     QJsonObject{{"type", "string"},
+                                 {"description", "Another open database to run this on (an id from list_databases); "
+                                                 "omit for this chat's database."}});
+        schema.insert(QStringLiteral("properties"), props);
+        tool.insert(QStringLiteral("parameters"), schema);
+        tools[i] = tool;
+    }
+    return tools;
 }
 
 }  // namespace rk

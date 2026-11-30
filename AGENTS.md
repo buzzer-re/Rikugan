@@ -134,7 +134,11 @@ omc events -> EventQueue -> one coalesced QEvent -> ChatSession::frame -> Transc
    script approval → `approve_mutations` → undo pre-state → run (on the host main thread for `MainThread` tools) →
    view refresh (`Host::databaseChanged`, after a change: IDA re-decompiles its open pseudocode views) → mutation
    record → result cache → injection-marker strip → IOC filter → artifact cap (oversized results keep head and tail;
-   the whole text goes to a file in the session's working directory that omc's `read` can page).
+   the whole text goes to a file in the session's working directory that omc's `read` can page). A call with
+   `database_id` naming another database of this process (Binary Ninja's tabs; the argument is in the schema of a
+   top-level chat's read-only tools when `databases::canOpenTab()`) runs there instead (`databases::runOn`, under a
+   read-only service context) and its result passes this chat's filters. Tools that are not
+   `databases::readableFromAnother` (Mutating, Script, Blocking, External, Internal, chat tools) are refused there.
 6. Cards (approvals, `ask_user`, plan/save decisions, disk/shell permissions) block the asking worker, never the UI
    thread. They are live widgets in their transcript rows.
 7. What goes in front of the typed text, on the session worker: the `<rikugan_mentions>` block (each `@kind:target`

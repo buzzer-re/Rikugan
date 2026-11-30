@@ -5,7 +5,11 @@
 
 #include <QFileInfo>
 
+#include "common/agent/ChatContext.h"
 #include "common/agent/DbContext.h"
+#include "common/agent/Subagents.h"
+#include "common/tools/ToolDispatcher.h"
+#include "common/util/ModuleLifetime.h"
 
 namespace rk::databases {
 
@@ -79,6 +83,41 @@ std::shared_ptr<DbContext> openTab(const QString& path, const std::shared_ptr<Ca
         return nullptr;
     }
     return opener(path, token, error);
+}
+
+bool readableFromAnother(const ToolSpec& spec) {
+    if (spec.category == QLatin1String("chat")) return false;
+    return !spec.has(Mutating) && !spec.has(Script) && !spec.has(Blocking) && !spec.has(External) && !spec.has(Internal);
+}
+
+ToolResult runOn(const QString& dbId, const QString& tool, const QJsonObject& args, const std::shared_ptr<CancelToken>& token) {
+    std::shared_ptr<DbContext> db;
+    for (const auto& d : all())
+        if (d->dbId == dbId) db = d;  // by id only, never a path: list_databases gives the ids
+    if (!db) return ToolResult::error(QStringLiteral("Error: no open database %1 (see list_databases)").arg(dbId));
+    ToolResult r;
+    const ToolSpec* spec = db->registry.find(tool);
+    if (!spec || !readableFromAnother(*spec)) {
+        r = ToolResult::error(QStringLiteral("Error: %1 cannot run on another database").arg(tool));
+    } else if (spec->has(RequiresDecompiler) && !db->host->hasDecompiler()) {
+        r = ToolResult::error(QStringLiteral("Error: %1 needs a decompiler, and that database has none").arg(tool));
+    } else {
+        const std::shared_ptr<ChatContext> ctx = serviceContext(db, QStringLiteral("another database"));
+        if (ctx->profile.deniedTools.contains(tool)) {
+            r = ToolResult::error(QStringLiteral("Error: the analysis profile denies %1").arg(tool));
+        } else {
+            try {
+                r = ToolResult::ok(ToolDispatcher::runDirect(*db->host, db->registry, ctx.get(), tool, args, token));
+            } catch (const ToolError& e) {
+                r = ToolResult::error(QStringLiteral("Error: %1").arg(e.message()));
+            } catch (const std::exception& e) {
+                r = ToolResult::error(QStringLiteral("Error: %1").arg(QString::fromUtf8(e.what())));
+            }
+        }
+    }
+    // the user may close that tab meanwhile: its database goes away on the UI thread, never on this worker
+    QMetaObject::invokeMethod(uiAnchor(), [keep = std::move(db)] {}, Qt::QueuedConnection);
+    return r;
 }
 
 }  // namespace rk::databases

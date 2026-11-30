@@ -227,8 +227,6 @@ void ChatSession::openSession() {
     const RikuganConfig& cfg = RikuganConfig::instance();
     const QStringList builtin = builtinTools(ctx_->profile);
     const std::shared_ptr<ChatContext> ctx = ctx_;
-    const auto specs = db_->registry.visible(ctx->profile, db_->host->hasDecompiler(),
-                                             [ctx](const QString& n) { return chatToolVisible(*ctx, n); });
 
     OmcOptions o;
     o.cwd = db_->scratchDir();
@@ -238,7 +236,7 @@ void ChatSession::openSession() {
     o.thinking = cfg.thinking;
     o.systemPrompt = buildSystemPrompt(*db_, *ctx_, builtin);
     o.builtinTools = builtin;
-    o.hostTools = ToolRegistry::hostToolsJson(specs);
+    o.hostTools = chatHostTools(*ctx);
     // a name the user chose (or a fork's) is the session's too; otherwise omc names it after the first exchange
     if (entry_.titleByUser) o.title = entry_.title;
 
