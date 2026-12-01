@@ -202,11 +202,21 @@ void ConsoleHeader::restyle() {
     QString pageColours;
     for (int i = 0; i < kHeaderPages; ++i) {
         const PageButton& p = pages_[size_t(i)];
-        const QColor c = p.open ? t.accent : t.fg2;
-        p.button->setFont(t.uiSmall);
+        // new room messages stand out until the Rooms page shows them
+        const bool alert = i == int(HeaderPage::Rooms) && p.count > 0 && !p.open;
+        const QColor c = p.open ? t.accent : alert ? t.agent : t.fg2;
+        QFont f = t.uiSmall;
+        if (alert) f.setWeight(QFont::DemiBold);
+        p.button->setFont(f);
         static const char* const kIcons[kHeaderPages] = {"finding", "workspace", "room"};
         p.button->setIcon(kindIcon(QString::fromLatin1(kIcons[i]), c));
-        pageColours += QStringLiteral("#rk_header #rk_page_%1 { color: %2; }").arg(i).arg(c.name());
+        pageColours += QStringLiteral("#rk_header #rk_page_%1 { color: %2; %3}")
+                           .arg(i)
+                           .arg(c.name(), alert ? QStringLiteral("background: %1; ").arg(blend(t.agent, t.bg, t.dark ? 0.8 : 0.86).name())
+                                                : QString());
+        if (i == int(HeaderPage::Rooms))
+            p.button->setToolTip(alert ? tr("Rooms: %n new message(s) from the databases open here", nullptr, p.count)
+                                       : pageTip(HeaderPage::Rooms));
     }
     mcp_->setFont(t.uiSmall);
     setStyleSheet(QStringLiteral("#rk_header { background: %1; border-bottom: 1px solid %2; }"

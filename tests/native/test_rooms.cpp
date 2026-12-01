@@ -14,6 +14,7 @@
 #include "TestEnv.h"
 #include "common/agent/ChatContext.h"
 #include "common/agent/ChatSession.h"
+#include "common/agent/ChatTools.h"
 #include "common/agent/Databases.h"
 #include "common/agent/DbContext.h"
 #include "common/agent/IrcBridge.h"
@@ -67,22 +68,48 @@ class RoomsTest : public QObject {
         return rk::DbContext::create(std::move(h));
     }
 
-    // Runs `prompt` in a new chat on `a`, denying every permission card.
-    Run run(const QString& prompt) {
-        Run r;
-        rk::ChatSession chat(a, a->chats->create());
-        QObject::connect(&chat, &rk::ChatSession::frame, [&](const QJsonObject& f) {
+    // Records what `chat` shows (frames as JSON by type, room cards, busy changes), denying every permission card.
+    struct Watch {
+        QStringList tools, messages, rooms, cards, ends;
+        int busyOn = 0;
+        bool done = false;
+    };
+    static void watch(rk::ChatSession& chat, Watch& w) {
+        QObject::connect(&chat, &rk::ChatSession::frame, &chat, [&chat, &w](const QJsonObject& f) {
             const QString type = f.value("type").toString();
-            if (type == QLatin1String("tool_execution_end")) r.tools << QString::fromUtf8(QJsonDocument(f).toJson(QJsonDocument::Compact));
-            if (type == QLatin1String("message_end")) r.messages << QString::fromUtf8(QJsonDocument(f).toJson(QJsonDocument::Compact));
+            const QString json = QString::fromUtf8(QJsonDocument(f).toJson(QJsonDocument::Compact));
+            if (type == QLatin1String("tool_execution_end")) w.tools << json;
+            if (type == QLatin1String("message_end")) w.messages << json;
+            if (type == QLatin1String("rikugan_room")) w.rooms << json;
+            if (type == QLatin1String("agent_end")) w.ends << json;
             if (type != QLatin1String("rikugan_permission")) return;
-            r.cards << f.value("kind").toString() + ':' + f.value("tool").toString();
+            w.cards << f.value("kind").toString() + ':' + f.value("tool").toString();
             chat.answerPermission(f.value("key").toString(), rk::PermissionChoice::Deny);
         });
-        QObject::connect(&chat, &rk::ChatSession::promptFinished, [&] { r.done = true; });
+        QObject::connect(&chat, &rk::ChatSession::busyChanged, &chat, [&w](bool busy) { w.busyOn += busy ? 1 : 0; });
+        QObject::connect(&chat, &rk::ChatSession::promptFinished, &chat, [&w] { w.done = true; });
+    }
+
+    // Runs `prompt` in `chat` and waits for it to end.
+    static void runIn(rk::ChatSession& chat, Watch& w, const QString& prompt) {
+        w.done = false;
         chat.sendPrompt(prompt);
-        rktest::waitFor([&] { return r.done; }, 60000);
-        return r;
+        rktest::waitFor([&] { return w.done; }, 60000);
+    }
+
+    // Runs `prompt` in a new chat on `a`, which closes after it.
+    Run run(const QString& prompt) {
+        rk::ChatSession chat(a, a->chats->create());
+        Watch w;
+        watch(chat, w);
+        runIn(chat, w, prompt);
+        return Run{w.done, w.tools, w.messages, w.cards};
+    }
+
+    static bool said(const Watch& w, const QString& text) {
+        for (const QString& m : w.messages)
+            if (m.contains(text) && m.contains("\"role\":\"assistant\"")) return true;
+        return false;
     }
 
     // The answer to `postId` in `room` from `from`, once it is there.
@@ -201,16 +228,19 @@ private Q_SLOTS:
     // A question to another database: no card, and the other database's read-only agent answers into the chat's wait.
     // A file write in the same chat still asks.
     void directQuestionIsAnsweredIntoTheChat() {
-        const Run r = run(calls({write("agent://b.bndb", "say:b.bndb decrypts with RC4 at 0x401000"), QJsonArray{"wait", QJsonObject{}},
-                                 write("notes.txt", "x")}));
+        // a file write asks; the message to the other database does not
+        const Run r = run(calls({write("notes.txt", "x"), write("agent://b.bndb", "say:b.bndb decrypts with RC4 at 0x401000"),
+                                 QJsonArray{"wait", QJsonObject{}}}));
         QVERIFY(r.done);
         QCOMPARE(r.cards, QStringList{"write:write"});
-        // the answer reaches the chat (as the wait's result or a message of its own), from b.bndb, not the question
+        // wait is there and waits: the answer ends it and reaches the turn, from b.bndb, not the question
+        const QString waited = r.tools.value(2);
+        QVERIFY2(waited.contains("\"toolName\":\"wait\"") && !waited.contains("not found") && !waited.contains("Nothing to wait for"),
+                 qPrintable(waited));
         bool answered = false;
         for (const QString& f : r.tools + r.messages)
             answered |= f.contains("b.bndb decrypts with RC4 at 0x401000") && !f.contains("say:b.bndb decrypts");
         QVERIFY2(answered, qPrintable((r.tools + r.messages).join('\n')));
-        QVERIFY2(!r.tools.value(1).contains("Nothing to wait for"), qPrintable(r.tools.value(1)));
         // asking its own database is refused
         const Run self = run(calls({write("agent://a.bndb", "hello")}));
         QVERIFY2(self.tools.value(0).contains("own database"), qPrintable(self.tools.join('\n')));
@@ -247,6 +277,110 @@ private Q_SLOTS:
         QVERIFY(answer("ops", posts.last().id, "a.bndb"));
         QVERIFY(answer("ops", posts.last().id, "b.bndb"));
         QVERIFY(answersTo("ops", posts.first().id).isEmpty());
+    }
+
+    // A room post reaches the other database's open chat, which is woken (idle) and reads it; both chats show it.
+    void roomPostWakesTheOtherChat() {
+        rk::ChatSession chatA(a, a->chats->create()), chatB(b, b->chats->create());
+        Watch wa, wb;
+        watch(chatA, wa);
+        watch(chatB, wb);
+        runIn(chatB, wb, "say:ready");
+        QVERIFY(wb.done && !chatB.busy());
+        runIn(chatA, wa, calls({write("agent://#lab", "say:b read the post")}));
+        QVERIFY(wa.done);
+        QVERIFY2(wa.rooms.size() == 1 && wa.rooms[0].contains("\"direction\":\"out\"") && wa.rooms[0].contains("\"reached\":1"),
+                 qPrintable(wa.rooms.join('\n')));
+        QVERIFY2(rktest::waitFor([&] { return said(wb, "b read the post"); }, 60000), qPrintable(wb.messages.join('\n')));
+        QVERIFY(wb.rooms.size() == 1 && wb.rooms[0].contains("\"direction\":\"in\"") && wb.rooms[0].contains("a.bndb"));
+        // the woken run held the chat busy and let it go
+        QVERIFY(rktest::waitFor([&] { return !chatB.busy(); }, 30000));
+        QCOMPARE(wb.busyOn, 2);
+        // a run's end reaches the chat without the run's messages again
+        QVERIFY(!wb.ends.isEmpty());
+        for (const QString& e : std::as_const(wb.ends)) QCOMPARE(e, QStringLiteral("{\"type\":\"agent_end\"}"));
+    }
+
+    // A direct message goes to the other database's open chat; its agent's reply ends the asker's wait.
+    void directMessageReachesTheOtherChat() {
+        rk::ChatSession chatA(a, a->chats->create()), chatB(b, b->chats->create());
+        Watch wa, wb;
+        watch(chatA, wa);
+        watch(chatB, wb);
+        runIn(chatB, wb, "say:ready");
+        const QString reply = calls({write("agent://a.bndb", "answer from b")});
+        runIn(chatA, wa, calls({write("agent://b.bndb", reply), QJsonArray{"wait", QJsonObject{}}}));
+        QVERIFY(wa.done);
+        // the reply reaches a's turn (it ends a's wait and follows as a message), not as a's own script
+        bool reached = false;
+        for (const QString& f : wa.tools + wa.messages) reached |= f.contains("answer from b") && !f.contains("calls:");
+        QVERIFY2(reached, qPrintable((wa.tools + wa.messages).join('\n')));
+        QVERIFY(wb.tools.value(0).contains("Sent to a.bndb"));  // b's reply reached a's running chat
+        QVERIFY2(wa.rooms.size() == 2 && wa.rooms[0].contains("\"direction\":\"out\"") && wa.rooms[1].contains("\"direction\":\"in\""),
+                 qPrintable(wa.rooms.join('\n')));
+    }
+
+    // list_rooms and read_room show what the rooms hold: who wrote what, which post an answer answers.
+    void roomToolsShowTheRooms() {
+        rk::ChatContext chat;
+        chat.dbId = a->dbId;
+        chat.db = a;
+        chat.host = a->host.get();
+        chat.registry = &a->registry;
+        chat.cache = &a->cache;
+        auto runTool = [&](const QString& tool, const QJsonObject& args) {
+            return rk::ToolDispatcher::runDirect(*a->host, a->registry, &chat, tool, args);
+        };
+        const QString listed = runTool("list_rooms", {});
+        QVERIFY2(listed.contains("#loader-family") && listed.contains("#lab") && listed.contains("This chat's database is a.bndb") &&
+                     listed.contains("b.bndb"),
+                 qPrintable(listed));
+        const QString read = runTool("read_room", {{"room", "#loader-family"}});
+        QVERIFY2(read.contains("b.bndb (answering a.bndb): b.bndb shares the RC4 key"), qPrintable(read));
+        QVERIFY(runTool("read_room", {{"room", "#loader-family"}, {"limit", 1}}).contains("the last 1"));
+        QVERIFY(runTool("read_room", {{"room", "nowhere"}}).contains("no messages"));
+        QVERIFY(rk::chatToolVisible(chat, "read_room"));
+        chat.depth = 1;  // subagents keep to their own database
+        QVERIFY(!rk::chatToolVisible(chat, "read_room"));
+    }
+
+    // A run that a message woke wakes no idle chat (it would answer back forever); a run the user started does.
+    void wokenRunsWakeNoIdleChat() {
+        rk::ChatSession chatA(a, a->chats->create()), chatB(b, b->chats->create());
+        Watch wa, wb;
+        watch(chatA, wa);
+        watch(chatB, wb);
+        runIn(chatA, wa, "say:ready");
+        runIn(chatB, wb, "say:ready");
+        auto sender = std::make_shared<rk::ChatContext>();
+        sender->chatId = QStringLiteral("woken-sender");
+        sender->dbId = a->dbId;
+        sender->db = a;
+        sender->host = a->host.get();
+        sender->registry = &a->registry;
+        sender->cache = &a->cache;
+        auto send = [&](const QString& to, const QString& body) {
+            rk::irc::outgoing(sender, {}, QJsonObject{{"id", "irc-t"}, {"to", to}, {"body", body}});
+        };
+        auto posts = [] { return rk::RoomStore::instance().messages("quiet", 0).size(); };
+        sender->roomWoken = true;
+        send("#quiet", "say:must not run");
+        QVERIFY(rktest::waitFor([&] { return posts() == 1; }, 10000));
+        send("b.bndb", "say:must not run either");
+        QTest::qWait(1500);
+        QCOMPARE(wb.busyOn, 1);  // only its own prompt
+        QVERIFY(wb.rooms.isEmpty());
+        sender->roomWoken = false;
+        // the post wakes b; b's woken run posts in turn, which must not wake a's idle chat
+        send("#quiet", calls({write("agent://#quiet", "say:echo to a")}));
+        QVERIFY2(rktest::waitFor([&] { return posts() == 3; }, 60000), qPrintable(wb.tools.join('\n')));
+        QVERIFY(rktest::waitFor([&] { return !wb.tools.isEmpty(); }, 30000));
+        QVERIFY2(wb.tools.last().contains("wakes no idle chat"), qPrintable(wb.tools.last()));
+        QVERIFY(!said(wb, "must not run"));
+        QVERIFY(rktest::waitFor([&] { return !chatB.busy(); }, 30000));
+        QTest::qWait(1000);
+        QCOMPARE(wa.busyOn, 1);  // only its own prompt
+        QVERIFY(wa.rooms.isEmpty());
     }
 
     // The page shows what other binaries wrote as text, and counts what arrived while it was hidden.

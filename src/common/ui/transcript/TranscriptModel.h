@@ -24,7 +24,7 @@ namespace rk::ui {
 
 enum class ItemKind {
     User, Step, Thinking, Text, Tool, Task, Permission, Approval, Question, Dialog, Decision, Phase, Finding, Note,
-    Notice, Error, CommandOutput, Btw, Artifact
+    Notice, Error, CommandOutput, Btw, Artifact, Room
 };
 enum class ToolKind { Host, Workspace, Web, Agent };
 enum class ToolStatus { Pending, Running, Done, Error, Denied, Cancelled };
@@ -72,7 +72,8 @@ struct TranscriptItem {
     // cards: Permission {key, tool, kind, details, subagentId}; Approval {kind, toolName, arguments, reason};
     // Question {question, options}; Dialog {id, method, title, options, placeholder, message}; Decision {kind,
     // payload, steps status}; Finding {address, function, findingId, status, confidence, verdictReason} (a patch:
-    // {address}); Note {genre, path}; Artifact {artifactId, name, kind, size, sha256, description}
+    // {address}); Note {genre, path}; Artifact {artifactId, name, kind, size, sha256, description}; Room {direction
+    // "in"|"out", room (empty: one database), peer, reached}: a message between databases, its body in `text`
     QJsonObject payload;
     bool resolved = false;
     QString resolution;    // what the user chose, or "cancelled"

@@ -56,7 +56,6 @@ private Q_SLOTS:
         std::lock_guard<std::mutex> g(rec->mu);
         bool sawUpdate = false;
         for (auto& [type, json] : rec->frames) {
-            QVERIFY2(type != "agent_end", "agent_end must be filtered out");
             if (type == "message_update") {
                 sawUpdate = true;
                 QVERIFY2(json.find("\"partial\"") == std::string::npos, json.c_str());

@@ -9,6 +9,8 @@
 
 #include "common/agent/ChatContext.h"
 #include "common/agent/Databases.h"
+#include "common/agent/IrcBridge.h"
+#include "common/agent/Rooms.h"
 #include "common/agent/DbContext.h"
 #include "common/agent/HostMcp.h"
 #include "common/agent/ModeState.h"
@@ -117,6 +119,58 @@ ToolResult listDatabases(ToolCall& call) {
     QStringList lines{QStringLiteral("Open databases (id, file, path%1):").arg(irc::enabled() ? QStringLiteral(", address") : QString())};
     for (const auto& db : databases::all()) lines << databaseLine(*db, chat.dbId);
     return ToolResult::ok(lines.join(QLatin1Char('\n')));
+}
+
+QString roomTime(qint64 ms) { return QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("yyyy-MM-dd HH:mm")); }
+
+ToolResult listRooms(ToolCall& call) {
+    ChatContext& chat = chatOf(call);
+    QStringList lines;
+    const QList<RoomInfo> rooms = RoomStore::instance().rooms();
+    if (rooms.isEmpty()) {
+        lines << QStringLiteral("No rooms yet. write agent://#<room> starts one.");
+    } else {
+        lines << QStringLiteral("Rooms, most recent first (read one with read_room):");
+        for (const RoomInfo& r : rooms) {
+            QString line = QStringLiteral("- #%1  %2 message(s)  members: %3")
+                               .arg(r.id)
+                               .arg(r.messages)
+                               .arg(r.members.isEmpty() ? QStringLiteral("only the user") : r.members.join(QStringLiteral(", ")));
+            const QList<RoomMessage> last = RoomStore::instance().messages(r.id, 1);
+            if (!last.isEmpty())
+                line += QStringLiteral("\n  last, %1 from %2: %3")
+                            .arg(roomTime(last.first().ts), last.first().from, last.first().body.section(QLatin1Char('\n'), 0, 0).left(160));
+            lines << line;
+        }
+    }
+    QStringList others;
+    QString self;
+    for (const auto& db : databases::all()) {
+        const QString a = irc::databaseAddress(*db);
+        if (db == chat.db) self = a;
+        else others << a;
+    }
+    lines << QString() << QStringLiteral("This chat's database is %1. Other open databases (write agent://<address>): %2")
+                              .arg(self, others.isEmpty() ? QStringLiteral("none") : others.join(QStringLiteral(", ")));
+    return ToolResult::ok(sanitize::stripInjectionMarkers(lines.join(QLatin1Char('\n'))));
+}
+
+ToolResult readRoom(ToolCall& call) {
+    const QString room = RoomStore::slug(call.str("room"));
+    if (room.isEmpty()) throw ToolError(QStringLiteral("'room' is required, e.g. #loader-family (list_rooms lists them)"));
+    const int limit = int(std::clamp<qint64>(call.integer("limit"), 1, 200));
+    const QList<RoomMessage> all = RoomStore::instance().messages(room, 0);
+    if (all.isEmpty()) return ToolResult::ok(QStringLiteral("#%1 has no messages (list_rooms lists the rooms).").arg(room));
+    const qsizetype first = std::max<qsizetype>(0, all.size() - limit);
+    QHash<QString, QString> authors;
+    for (const RoomMessage& m : all) authors.insert(m.id, m.from);
+    QStringList lines{QStringLiteral("#%1: %2 message(s), the last %3, oldest first:").arg(room).arg(all.size()).arg(all.size() - first)};
+    for (qsizetype i = first; i < all.size(); ++i) {
+        const RoomMessage& m = all[i];
+        const QString to = m.replyTo.isEmpty() ? QString() : QStringLiteral(" (answering %1)").arg(authors.value(m.replyTo, QStringLiteral("an earlier post")));
+        lines << QStringLiteral("[%1] %2%3: %4").arg(roomTime(m.ts), m.from == QLatin1String("you") ? QStringLiteral("user") : m.from, to, m.body);
+    }
+    return ToolResult::ok(sanitize::stripInjectionMarkers(lines.join(QLatin1Char('\n'))));
 }
 
 ToolResult openDatabase(ToolCall& call) {
@@ -604,6 +658,18 @@ void registerChatTools(ToolRegistry& r) {
                    QJsonObject{{"type", "string"}}}},
         0, 20000, researchNote});
     r.add(ToolSpec{
+        "list_rooms", "chat",
+        "List the rooms the databases open here share (agent://#<room>), with members and each room's last message, "
+        "and the addresses of the open databases. history:// and read agent:// do not show rooms.",
+        {}, 0, 20000, listRooms});
+    r.add(ToolSpec{
+        "read_room", "chat",
+        "Read a room's messages, oldest first: who wrote what and which post an answer answers. Post with write "
+        "agent://#<room>.",
+        {ToolParam{"room", ToolParam::String, "The room, e.g. #loader-family.", {}, {}, {}},
+         ToolParam{"limit", ToolParam::Integer, "How many of the latest messages (default 30, at most 200).", 30, {}, {}}},
+        0, 20000, readRoom});
+    r.add(ToolSpec{
         "list_databases", "chat",
         "List the databases open in this host: this chat's own and the other tabs (the ones opened with open_database "
         "too). Each has an id for ask_database.",
@@ -641,7 +707,7 @@ bool chatToolVisible(const ChatContext& chat, const QString& name) {
     if (name == QLatin1String("spawn_subagent")) return chat.depth == 0;
     // a host that opens a second database (Binary Ninja); a subagent on another database does not branch further
     if (name == QLatin1String("list_databases") || name == QLatin1String("open_database") ||
-        name == QLatin1String("ask_database"))
+        name == QLatin1String("ask_database") || name == QLatin1String("list_rooms") || name == QLatin1String("read_room"))
         return chat.depth == 0 && databases::canOpenTab();
     if (name == QLatin1String("exploration_report") || name == QLatin1String("research_note")) return chat.toolShown(name);
     // the verifier judges one finding and changes nothing else; only it gives a verdict

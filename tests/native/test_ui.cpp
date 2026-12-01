@@ -528,6 +528,21 @@ private Q_SLOTS:
         QVERIFY(page->streamText().contains(QLatin1String("the key is at 0x40a000")));
         button->click();
         QVERIFY(composer->isVisibleTo(&panel));
+        // a room message's card in the chat opens its room
+        m.room = "other-room";
+        m.body = "second room";
+        QVERIFY(rk::RoomStore::instance().post(m, &error));
+        QVERIFY(rktest::waitFor([&] { return button->text().endsWith(QLatin1String(" 1")); }, 5000));
+        Q_EMIT transcript(&panel)->openRequested(QStringLiteral("room"), QStringLiteral("ui-room"));
+        QVERIFY(page->isVisibleTo(&panel));
+        QVERIFY(rktest::waitFor([&] { return page->selectedRoom() == QLatin1String("ui-room"); }, 5000));
+        // from another room too
+        page->selectRoom(QStringLiteral("other-room"));
+        QVERIFY(rktest::waitFor([&] { return page->selectedRoom() == QLatin1String("other-room"); }, 5000));
+        button->click();
+        Q_EMIT transcript(&panel)->openRequested(QStringLiteral("room"), QStringLiteral("ui-room"));
+        QVERIFY(rktest::waitFor([&] { return page->selectedRoom() == QLatin1String("ui-room"); }, 5000));
+        button->click();
         rk::databases::setTabOpener(nullptr);
         rk::RoomStore::instance().setRoot({});
     }

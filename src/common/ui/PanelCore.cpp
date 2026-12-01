@@ -662,10 +662,15 @@ struct PanelCore::Impl {
         composer->focusInput();
     }
 
-    // a finding's or an artifact's card in the chat: its page, at it
+    // a finding's, an artifact's or a room message's card in the chat: its page, at it
     void openItem(const QString& kind, const QString& id) {
-        if (!db) return;
         closePopups();
+        if (kind == QLatin1String("room")) {  // rooms belong to no database
+            pages->setCurrentIndex(kRoomsPage);
+            rooms->selectRoom(id);
+            return;
+        }
+        if (!db) return;
         if (kind == QLatin1String("finding")) {
             pages->setCurrentIndex(kFindingsPage);
             findings->selectFinding(id);

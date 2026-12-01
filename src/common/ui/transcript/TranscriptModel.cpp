@@ -646,6 +646,17 @@ void TranscriptModel::applyFrame(const QJsonObject& f) {
         append(std::move(n));
     } else if (type == QLatin1String("rikugan_artifact")) {
         upsertArtifact(f);
+    } else if (type == QLatin1String("rikugan_room")) {
+        // a message between databases: sent from this chat ("out") or arrived in it ("in")
+        TranscriptItem n;
+        n.kind = ItemKind::Room;
+        n.text = str(f, "body");
+        n.timeMs = QDateTime::currentMSecsSinceEpoch();
+        n.payload = QJsonObject{{"direction", str(f, "direction")},
+                                {"room", str(f, "room")},
+                                {"peer", str(f, "peer")},
+                                {"reached", f.value(QLatin1String("reached")).toInt(-1)}};
+        append(std::move(n));
     } else if (type == QLatin1String("rikugan_research_note")) {
         TranscriptItem n;
         n.kind = ItemKind::Note;

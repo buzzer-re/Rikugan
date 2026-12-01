@@ -96,6 +96,12 @@ struct ChatContext {
     QString subagentId;
     // the finding a verifier agent checks (FindingVerifier): only it gets submit_verdict
     QString verifyingFinding;
+    // Rooms (IrcBridge), kept current by ChatSession: a run is in progress (the user's, or one omc started when a
+    // message woke the session), and whether that run began because a room message woke it (its own posts then wake
+    // no other chat, so chats cannot keep each other running).
+    std::atomic<bool> running{false};
+    std::atomic<bool> roomWoken{false};
+    std::atomic<qint64> lastActiveMs{0};
 
     // Observer of the chat's omc frame types (called on omc threads, must not block): the mode driver counts
     // turn_start with it to cap phases.

@@ -115,6 +115,7 @@ private:
     void reclaimSteering();
     void queueUpdated();
     void finishPrompt(const QString& status, const QString& error, const QString& text);
+    void setBusy(bool busy);  // busy_, the context's run state, busyChanged
     void persistEntry();
     void changeSetting(const QJsonObject& request);
     void onState(const QJsonObject& state);
@@ -134,6 +135,7 @@ private:
     QList<QPair<QString, QList<Attachment>>> queuedAttachments_;  // the files of queued messages, by text
     std::function<void(const QString&)> commandRunner_;
     bool busy_ = false;
+    bool omcRun_ = false;  // the run in progress was started by omc (a woken session), not by sendPrompt or runJob
     bool transcriptPending_ = false;
     bool reopenWhenIdle_ = false;  // hostToolsChanged / settingsChanged while busy
     std::function<void(const QJsonObject&)> forkDone_;

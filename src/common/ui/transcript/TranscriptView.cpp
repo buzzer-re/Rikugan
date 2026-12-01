@@ -416,6 +416,11 @@ public:
             const QString id = str(it.payload, "artifactId");
             if (!id.isEmpty()) return {HitKind::Open, QStringLiteral("artifact:") + id};
         }
+        // a room message's header opens its room on the Rooms page
+        if (it.kind == ItemKind::Room && l.header.contains(pos)) {
+            const QString room = str(it.payload, "room");
+            if (!room.isEmpty()) return {HitKind::Open, QStringLiteral("room:") + room};
+        }
         return {};
     }
 
@@ -594,6 +599,15 @@ private:
                 f.setForeground(t.fg2);
                 c.insertText(desc, f);
             }
+            return;
+        }
+        case ItemKind::Room: {
+            // what another binary's agent wrote: plain text, never Markdown or HTML
+            QTextCursor c(d);
+            QTextCharFormat body;
+            body.setFont(t.ui);
+            body.setForeground(t.fg);
+            c.insertText(it.text, body);
             return;
         }
         case ItemKind::Finding: {
@@ -797,7 +811,8 @@ private:
             break;
         }
         case ItemKind::Finding:
-        case ItemKind::Artifact: {
+        case ItemKind::Artifact:
+        case ItemKind::Room: {
             l.header = QRect(L + 10, 6, W - 20, rowH);
             l.doc = withDoc(L + 10, l.header.bottom() + 1, W - 20);
             l.box = QRect(L, 3, W, l.doc.bottom() + 6 - 3);
@@ -1051,6 +1066,34 @@ private:
             p->setPen(t.fg3);
             const QString facts = humanSize(qint64(it.payload.value(QLatin1String("size")).toDouble())) + QStringLiteral("  \u00b7  ") +
                                   QObject::tr("open");
+            p->drawText(l.header, Qt::AlignRight | Qt::AlignVCenter, facts);
+            drawDoc(p, docFor(it, l.doc.width()), l.doc.topLeft(), t.fg);
+            return;
+        }
+        case ItemKind::Room: {
+            // a message between databases: "→ #room" / "→ b.bndb" where it left, "← b.bndb in #room" where it came
+            const bool out = str(it.payload, "direction") == QLatin1String("out");
+            const QString room = str(it.payload, "room"), peer = str(it.payload, "peer");
+            const QColor bar = out ? t.accent : t.agent;
+            roundRect(p, l.box, blend(bar, t.bg2, t.dark ? 0.9 : 0.94), blend(bar, t.bg, 0.6));
+            p->fillRect(QRect(l.box.left(), l.box.top() + 3, 3, l.box.height() - 6), bar);
+            QFont f = t.uiSmall;
+            f.setWeight(QFont::DemiBold);
+            p->setFont(f);
+            p->setPen(bar);
+            QString head;
+            if (out) head = room.isEmpty() ? QObject::tr("\u2192 message to %1").arg(peer) : QObject::tr("\u2192 posted in #%1").arg(room);
+            else head = room.isEmpty() ? QObject::tr("\u2190 message from %1").arg(peer)
+                                       : QObject::tr("\u2190 %1 in #%2").arg(peer == QLatin1String("you") ? QObject::tr("you") : peer, room);
+            const QFontMetrics fm(f);
+            p->drawText(l.header, Qt::AlignLeft | Qt::AlignVCenter, fm.elidedText(head, Qt::ElideMiddle, l.header.width() * 2 / 3));
+            QString facts;
+            const int reached = it.payload.value(QLatin1String("reached")).toInt(-1);
+            if (out && !room.isEmpty() && reached >= 0)
+                facts = reached ? QObject::tr("reached %n database(s)", nullptr, reached) : QObject::tr("no database reached");
+            if (!room.isEmpty()) facts += (facts.isEmpty() ? QString() : QStringLiteral("  \u00b7  ")) + QObject::tr("open room");
+            p->setFont(t.uiSmall);
+            p->setPen(t.fg3);
             p->drawText(l.header, Qt::AlignRight | Qt::AlignVCenter, facts);
             drawDoc(p, docFor(it, l.doc.width()), l.doc.topLeft(), t.fg);
             return;

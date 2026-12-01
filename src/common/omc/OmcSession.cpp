@@ -120,8 +120,10 @@ void OmcSession::openOnWorker() {
     }
     omc_set_result_filter(s_, &OmcSession::onFilterResult, [](void*, char* text) { delete[] text; }, this);
     QJsonArray events;
-    for (const char* e : {"agent_start", "turn_start", "turn_end", "message_start", "message_update", "message_end",
-                          "tool_execution_start", "tool_execution_update", "tool_execution_end",
+    // agent_end ends a run omc started itself (a peer message or a background result woke the session); the chat's
+    // listener passes on only that it ended (SessionListener)
+    for (const char* e : {"agent_start", "agent_end", "turn_start", "turn_end", "message_start", "message_update",
+                          "message_end", "tool_execution_start", "tool_execution_update", "tool_execution_end",
                           "auto_compaction_start", "auto_compaction_end", "manual_compaction_start",
                           "manual_compaction_end", "auto_retry_start", "auto_retry_end", "queue_update",
                           "model_changed", "thinking_level_changed", "notice", "goal_updated"})

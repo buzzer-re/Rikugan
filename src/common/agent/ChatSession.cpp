@@ -194,6 +194,7 @@ ChatSession::~ChatSession() {
     ctx_->mutations->setOnChanged({});
     ctx_->permissions->setSink({});
     ctx_->permissions->cancelAll();
+    irc::detach(ctx_.get());  // no room message goes to a session that is closing
     bridge_->detach();
     events_->detach();
     if (listener_) listener_->setFrameFn({});
@@ -225,8 +226,12 @@ void ChatSession::ensureOpen() {
 
 void ChatSession::openSession() {
     const RikuganConfig& cfg = RikuganConfig::instance();
-    const QStringList builtin = builtinTools(ctx_->profile);
+    QStringList builtin = builtinTools(ctx_->profile);
     const std::shared_ptr<ChatContext> ctx = ctx_;
+    // rooms and questions to the other databases open here (IrcBridge.h), for the chats themselves: messages go out
+    // with write agent://..., and omc's wait collects the answers
+    const bool bridged = irc::enabled() && ctx_->depth == 0;
+    if (bridged && builtin.contains(QStringLiteral("write"))) builtin << QStringLiteral("wait");
 
     OmcOptions o;
     o.cwd = db_->scratchDir();
@@ -237,8 +242,7 @@ void ChatSession::openSession() {
     o.systemPrompt = buildSystemPrompt(*db_, *ctx_, builtin);
     o.builtinTools = builtin;
     o.hostTools = chatHostTools(*ctx);
-    // rooms and questions to the other databases open here (IrcBridge.h), for the chats themselves
-    o.ircBridge = irc::enabled() && ctx_->depth == 0;
+    o.ircBridge = bridged;
     // a name the user chose (or a fork's) is the session's too; otherwise omc names it after the first exchange
     if (entry_.titleByUser) o.title = entry_.title;
 
@@ -251,6 +255,7 @@ void ChatSession::openSession() {
     session_ = OmcSession::open(o, listener_);
     listener_->setSession(session_);
     ctx_->session = session_;
+    if (o.ircBridge) irc::attach(ctx_);
     if (!entry_.sessionFile.isEmpty()) {
         transcriptPending_ = true;
         session_->post([wq](OmcSession& s) {
@@ -267,12 +272,18 @@ void ChatSession::openSession() {
 
 void ChatSession::closeSession() {
     if (!session_) return;
+    irc::detach(ctx_.get());
     if (listener_) listener_->setFrameFn({});
     ctx_->permissions->cancelAll();
     session_->close();
     session_.reset();
     listener_.reset();
     ctx_->session.reset();
+    // a run omc started ends with its session
+    if (omcRun_) {
+        omcRun_ = false;
+        setBusy(false);
+    }
 }
 
 void ChatSession::hostToolsChanged() {
@@ -331,8 +342,10 @@ void ChatSession::sendPrompt(const QString& text, const QJsonArray& givenImages,
         return;
     }
     ensureOpen();
-    busy_ = true;
-    Q_EMIT busyChanged(true);
+    setBusy(true);
+    // the user's turn: what it posts in rooms may wake the other chats
+    ctx_->roomWoken = false;
+    ctx_->lastActiveMs = QDateTime::currentMSecsSinceEpoch();
     if (entry_.title.isEmpty()) entry_.title = ChatIndex::titleFrom(text);
     entry_.lastActiveAt = QDateTime::currentMSecsSinceEpoch();
     persistEntry();
@@ -363,8 +376,7 @@ void ChatSession::runJob(std::function<void(OmcSession&)> job, std::function<voi
 void ChatSession::runJob(std::function<void(OmcSession&, const std::shared_ptr<CancelToken>&)> job,
                          std::function<void()> done) {
     ensureOpen();
-    busy_ = true;
-    Q_EMIT busyChanged(true);
+    setBusy(true);
     const int id = nextJob_++;
     jobDone_[id] = std::move(done);
     auto token = std::make_shared<CancelToken>();
@@ -529,9 +541,15 @@ void ChatSession::persistEntry() {
     Q_EMIT entryChanged(entry_);
 }
 
+void ChatSession::setBusy(bool busy) {
+    busy_ = busy;
+    ctx_->running = busy;
+    if (!busy) ctx_->roomWoken = false;
+    Q_EMIT busyChanged(busy);
+}
+
 void ChatSession::finishPrompt(const QString& status, const QString& error, const QString& text) {
-    busy_ = false;
-    Q_EMIT busyChanged(false);
+    setBusy(false);
     Q_EMIT promptFinished(status, error, text);
     startNext();
 }
@@ -594,8 +612,7 @@ void ChatSession::drain() {
                 persistEntry();
             }
             if (!st.isEmpty()) onState(st);
-            busy_ = false;
-            Q_EMIT busyChanged(false);
+            setBusy(false);
             if (fn) fn();
             if (!busy_) startNext();
         } else if (type == QLatin1String("rikugan_state")) {
@@ -634,6 +651,18 @@ void ChatSession::drain() {
                     steering_ = held;
                     queueUpdated();
                 }
+            }
+            // a run omc started itself (a peer or room message woke the session, or a background result came): busy
+            // until its agent_end, then what waits runs
+            if (type == QLatin1String("agent_start") && !busy_) {
+                omcRun_ = true;
+                const bool woken = ctx_->roomWoken;
+                setBusy(true);
+                ctx_->roomWoken = woken;
+            } else if (type == QLatin1String("agent_end") && omcRun_) {
+                omcRun_ = false;
+                setBusy(false);
+                startNext();
             }
             if (type == QLatin1String("turn_end") && session_) {
                 std::weak_ptr<EventQueue> wq = events_;

@@ -259,22 +259,33 @@ registry.add(rk::ToolSpec{
 ## Rooms Between Databases
 
 Where one host process holds several databases (Binary Ninja's tabs: `databases::canOpenTab()`), a top-level chat's
-omc session is opened with `set_irc_bridge` (`OmcOptions::ircBridge`), omc's own peer messaging carried to the other
-databases. The model uses omc's addressing unchanged: `write agent://<database>` asks another database, `write
-agent://#<room>` posts in a room, `wait` collects answers. A database's address is its file name, `-2`, `-3` ... when
-two open ones share it (`irc::databaseAddress`, also shown by `list_databases`).
+omc session is opened with `set_irc_bridge` (`OmcOptions::ircBridge`) and omc's `wait` tool: omc's own peer messaging,
+carried to the other databases. The model uses omc's addressing unchanged: `write agent://<database>` messages another
+database's agent, `write agent://#<room>` posts in a room, `wait` collects answers; `list_rooms` and `read_room` read
+the rooms (prompt `prompts/system/rooms.md`). A database's address is its file name, `-2`, `-3` ... when two open ones
+share it (`irc::databaseAddress`, also shown by `list_databases` and `list_rooms`).
 
 - omc sends the addresses its registry does not know as `irc_outgoing`; `SessionListener` hands them to
   `irc::outgoing`, which routes them on a thread of its own and answers `irc_outgoing_result` (omc waits 10 s).
-- A question goes to the target database's `RoomResponder` (owned by its `DbContext`, stopped in
-  `stopBackgroundWork`): one silent read-only subagent at a time with only the host tools, at most 8 queued, prompt
-  `prompts/agents/room_answer.md`. Its last message comes back into the asking session as `irc_deliver` from the
-  address the asker wrote, so its `wait` ends; a direct question always gets a reply.
-- A room post is stored (`RoomStore`) and, while `rooms_auto_answer` is on (Settings › Behavior, default on), every
-  other open database's responder reads it. An answer goes to the room and to the asker; `NO_ANSWER` stays silent.
-  Answers never fan out again, so two databases cannot keep each other talking. The Rooms page posts as "you".
+- Chats with a bridged session register with `irc::attach` (`irc::detach` when the session closes). A message for a
+  database goes to one of its chats (`irc_deliver`): the one that last asked the sender's database, else a running
+  one, else the most recently used. omc's rules apply there: a busy chat reads it at its next step, a `wait` ends, an
+  idle chat is woken with a run of its own (`ChatSession` tracks it from `agent_start` to `agent_end`, `omcRun_`).
+- A room post is stored (`RoomStore`) and, while `rooms_auto_answer` is on (Settings › Behavior, default on),
+  reaches one chat of every other open database as an omc broadcast leg (`[#room] text`). A database with no live
+  chat answers through its `RoomResponder` instead (owned by its `DbContext`, stopped in `stopBackgroundWork`): one
+  silent read-only subagent at a time with only the host tools, at most 8 queued, prompt
+  `prompts/agents/room_answer.md`; its answer goes to the room and to the asker, `NO_ANSWER` stays silent.
+- Loop guard: a run that a message woke (`ChatContext::roomWoken`) wakes no idle chat with what it sends. Its posts
+  still reach busy chats and the room, and a message to an idle chat is refused with a reason. Two databases cannot
+  keep each other running.
+- Every message leaves a `rikugan_room` card (`ItemKind::Room`) in the chat that sent it and the chat it reached;
+  a room's card opens it on the Rooms page. The header's Rooms button counts and highlights unread posts. The Rooms
+  page shows each room as a chat (sender avatars and colours, the user's posts on the right, answers quoting their
+  post) and posts as "you".
 - Peer writes (`write` whose path is `agent://...`) need no permission card; every other write still asks.
-- Text from other databases passes `sanitize::stripInjectionMarkers` before a model sees it and is escaped on the page.
+- Text from other databases passes `sanitize::stripInjectionMarkers` before a model sees it and is plain text on the
+  page and the cards.
 
 ## Binary Ninja's MCP Server
 

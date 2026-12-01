@@ -1,5 +1,10 @@
 #include "common/agent/IrcBridge.h"
 
+#include <map>
+#include <tuple>
+#include <utility>
+#include <vector>
+
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QRegularExpression>
@@ -23,6 +28,17 @@ namespace {
 
 constexpr int kAnswerTurns = 12;
 constexpr int kRecentInPrompt = 10;
+constexpr qsizetype kCardBody = 600;
+
+using Chats = std::vector<std::shared_ptr<ChatContext>>;
+using Dbs = std::vector<std::shared_ptr<DbContext>>;
+
+// References taken on a worker thread end on the UI thread: a chat context holds its database, and a database is
+// released only there.
+template <typename T>
+void releaseOnUi(T&& keep) {
+    QMetaObject::invokeMethod(uiAnchor(), [k = std::forward<T>(keep)] {}, Qt::QueuedConnection);
+}
 
 QString baseName(const DbContext& db) {
     static const QRegularExpression bad(QStringLiteral("[^A-Za-z0-9._-]+"));
@@ -33,14 +49,17 @@ QString baseName(const DbContext& db) {
     return s.isEmpty() ? QStringLiteral("database") : s.left(80);
 }
 
-// The other database's answer, into the asking chat's session, as a peer message from `from`.
-void deliverTo(const std::weak_ptr<OmcSession>& asker, const QString& from, const QString& body) {
-    if (const std::shared_ptr<OmcSession> s = asker.lock())
-        s->sendControl(QJsonObject{{"type", "irc_deliver"}, {"from", from}, {"body", body}});
+QString addressIn(const DbContext& db, const Dbs& all) {
+    const QString base = baseName(db);
+    int before = 0;
+    for (const auto& d : all) {
+        if (d.get() == &db) break;
+        if (baseName(*d).compare(base, Qt::CaseInsensitive) == 0) ++before;
+    }
+    return before ? QStringLiteral("%1-%2").arg(base).arg(before + 1) : base;
 }
 
-// Messages from other databases are data from other binaries: markers stripped, closing tags of Rikugan's blocks
-// neutralized, before they reach a model.
+// Messages from other databases are data from other binaries: markers stripped before they reach a model.
 QString clean(const QString& s) { return sanitize::stripInjectionMarkers(s).trimmed(); }
 
 QString recentOf(const QString& room, const QString& skipId) {
@@ -52,54 +71,176 @@ QString recentOf(const QString& room, const QString& skipId) {
     return lines.isEmpty() ? QStringLiteral("(none)") : lines.join(QLatin1Char('\n'));
 }
 
+// ---- the chats that take messages ----
+
+struct Registry {
+    std::mutex mu;
+    std::vector<std::weak_ptr<ChatContext>> chats;
+    // (asking database id, asked database id) -> the chat that asked last: the asked database's reply goes to it
+    std::map<std::pair<QString, QString>, std::weak_ptr<ChatContext>> askers;
+};
+
+Registry& registry() {
+    static Registry* r = new Registry;  // never destroyed: workers may route during static destruction
+    return *r;
+}
+
+Chats liveChats() {
+    Registry& r = registry();
+    Chats out;
+    std::lock_guard<std::mutex> g(r.mu);
+    std::erase_if(r.chats, [](const std::weak_ptr<ChatContext>& w) { return w.expired(); });
+    for (const std::weak_ptr<ChatContext>& w : r.chats)
+        if (std::shared_ptr<ChatContext> c = w.lock()) out.push_back(std::move(c));
+    return out;
+}
+
+bool same(const std::weak_ptr<ChatContext>& w, const std::shared_ptr<ChatContext>& c) {
+    return !w.owner_before(c) && !c.owner_before(w);
+}
+
+// The chat of `db` that hears a message from `fromDbId`: the one that asked that database last (the message is its
+// reply), else a running one, else the most recently used. Null when `db` has no live chat.
+std::shared_ptr<ChatContext> listenerOf(const std::shared_ptr<DbContext>& db, const Chats& chats, const QString& fromDbId) {
+    std::weak_ptr<ChatContext> asker;
+    if (!fromDbId.isEmpty()) {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        const auto it = r.askers.find({db->dbId, fromDbId});
+        if (it != r.askers.end()) asker = it->second;
+    }
+    std::shared_ptr<ChatContext> best;
+    for (const std::shared_ptr<ChatContext>& c : chats) {
+        if (c->db != db || c->session.expired()) continue;
+        if (same(asker, c)) return c;
+        const bool running = c->running, bestRunning = best && best->running;
+        if (!best || (running && !bestRunning) || (running == bestRunning && c->lastActiveMs > best->lastActiveMs)) best = c;
+    }
+    return best;
+}
+
+// A message into a chat's session, as omc delivers a peer's: a busy chat reads it at its next step, an idle one is
+// woken, and that run wakes nobody else.
+bool deliver(ChatContext& to, const QString& from, const QString& body, bool broadcast, bool progress = false) {
+    const std::shared_ptr<OmcSession> s = to.session.lock();
+    if (!s) return false;
+    if (!to.running) to.roomWoken = true;
+    s->sendControl(QJsonObject{{"type", "irc_deliver"}, {"from", from}, {"body", body}, {"broadcast", broadcast}, {"progress", progress}});
+    return true;
+}
+
+// A message's card in a chat's transcript: "out" in the chat that sent it, "in" where it arrived. `room` empty: a
+// message to or from one database (`peer`).
+void card(const ChatContext& c, const char* direction, const QString& room, const QString& peer, const QString& body, int reached = -1) {
+    if (!c.ui) return;
+    QJsonObject e{{"type", "rikugan_room"},
+                  {"direction", QString::fromLatin1(direction)},
+                  {"room", room},
+                  {"peer", peer},
+                  {"body", clean(body).left(kCardBody)}};
+    if (reached >= 0) e.insert(QStringLiteral("reached"), reached);
+    c.ui->postUiEvent(e);
+}
+
+// A room post reaches one chat of each other open database, or its responder when it has none. A post from a run
+// that a message woke reaches only busy chats. Returns how many databases it reached.
+int spread(const RoomMessage& posted, const std::shared_ptr<DbContext>& fromDb, const std::weak_ptr<ChatContext>& asker,
+           bool mayWake, const Chats& chats, const Dbs& dbs) {
+    if (!RikuganConfig::instance().roomsAutoAnswer) return 0;
+    // the user is "you" in the room; to an agent, the user
+    const QString from = posted.from == QLatin1String("you") ? QStringLiteral("user") : posted.from;
+    const QString text = QStringLiteral("[#%1] %2").arg(posted.room, clean(posted.body));
+    int reached = 0;
+    for (const std::shared_ptr<DbContext>& db : dbs) {
+        if (db == fromDb) continue;
+        if (const std::shared_ptr<ChatContext> c = listenerOf(db, chats, {})) {
+            if (!c->running && !mayWake) continue;  // it reads the room when it next runs
+            if (deliver(*c, from, text, true)) {
+                card(*c, "in", posted.room, posted.from, posted.body);
+                ++reached;
+            }
+        } else if (mayWake && db->responder &&
+                   db->responder->enqueue(RoomResponder::Question{posted.from, posted.room, posted.id, posted.body, asker, {}})) {
+            ++reached;
+        }
+    }
+    return reached;
+}
+
 struct Routed {
     bool ok = false;
     QString text;
 };
 
-Routed route(ChatContext& chat, const std::weak_ptr<OmcSession>& session, const QString& to, const QString& body, bool progress) {
-    if (!chat.db) return {false, QStringLiteral("Failed: this chat has no database.")};
-    const QString me = irc::databaseAddress(*chat.db);
-    if (to.startsWith(QLatin1Char('#'))) {
-        RoomMessage m;
-        m.room = to;
-        m.from = me;
-        m.fromChat = chat.chatId;
-        m.body = body;
-        QString error;
-        const std::optional<RoomMessage> posted = RoomStore::instance().post(m, &error);
-        if (!posted) return {false, QStringLiteral("Failed: %1.").arg(error)};
-        int asked = 0;
-        if (!progress && RikuganConfig::instance().roomsAutoAnswer) {
-            for (const auto& db : databases::all()) {
-                if (db == chat.db || !db->responder) continue;
-                RoomResponder::Question q{me, posted->room, posted->id, posted->body, session, {}};
-                if (db->responder->enqueue(std::move(q))) ++asked;
-            }
-        }
-        if (!asked)
-            return {true, QStringLiteral("Posted to #%1. No other database is open here to answer; the post stays in the "
-                                         "room for later.")
-                              .arg(posted->room)};
-        return {true, QStringLiteral("Posted to #%1. %2 other database(s) open here read it; an answer comes to you as a "
-                                     "message from that database (use wait to collect it).")
+Routed toRoom(const std::shared_ptr<ChatContext>& chat, const QString& me, const QString& room, const QString& body, bool progress,
+              const Chats& chats, const Dbs& dbs) {
+    RoomMessage m;
+    m.room = room;
+    m.from = me;
+    m.fromChat = chat->chatId;
+    m.body = body;
+    QString error;
+    const std::optional<RoomMessage> posted = RoomStore::instance().post(m, &error);
+    if (!posted) return {false, QStringLiteral("Failed: %1.").arg(error)};
+    const bool mayWake = !chat->roomWoken;
+    const int reached = progress ? 0 : spread(*posted, chat->db, chat, mayWake, chats, dbs);
+    card(*chat, "out", posted->room, {}, posted->body, reached);
+    if (reached)
+        return {true, QStringLiteral("Posted to #%1. It reached %2 other database(s); their agents answer in the room, and an "
+                                     "answer meant for you comes as a message from that database. read_room shows the room.")
                           .arg(posted->room)
-                          .arg(asked)};
-    }
-    const std::shared_ptr<DbContext> target = irc::databaseAt(to);
+                          .arg(reached)};
+    if (dbs.size() < 2)
+        return {true, QStringLiteral("Posted to #%1. No other database is open here; the post stays in the room.").arg(posted->room)};
+    if (!mayWake)
+        return {true, QStringLiteral("Posted to #%1. This run began with a message, so it wakes no idle chat: the other "
+                                     "databases read the post when they next run.")
+                          .arg(posted->room)};
+    return {true, QStringLiteral("Posted to #%1. It reached no other database (room messages are turned off in Settings); "
+                                 "the post stays in the room.")
+                      .arg(posted->room)};
+}
+
+Routed toDatabase(const std::shared_ptr<ChatContext>& chat, const QString& me, const QString& to, const QString& body,
+                  bool progress, const Chats& chats, const Dbs& dbs) {
+    std::shared_ptr<DbContext> target;
+    for (const std::shared_ptr<DbContext>& d : dbs)
+        if (addressIn(*d, dbs).compare(to, Qt::CaseInsensitive) == 0) target = d;
     if (!target) {
         QStringList names;
-        for (const auto& db : databases::all())
-            if (db != chat.db) names << irc::databaseAddress(*db);
+        for (const std::shared_ptr<DbContext>& d : dbs)
+            if (d != chat->db) names << addressIn(*d, dbs);
         return {false, QStringLiteral("Failed: no open database or room is named \"%1\". Rooms start with #. %2")
                            .arg(to, names.isEmpty() ? QStringLiteral("No other database is open.")
                                                     : QStringLiteral("Open databases: %1.").arg(names.join(QStringLiteral(", "))))};
     }
-    if (target == chat.db) return {false, QStringLiteral("Failed: %1 is this chat's own database.").arg(to)};
-    if (progress) return {true, QStringLiteral("Noted for %1.").arg(to)};  // a progress note asks nothing
-    if (!target->responder || !target->responder->enqueue(RoomResponder::Question{me, {}, {}, body, session, to}))
-        return {false, QStringLiteral("Failed: %1 is answering too many questions now; ask again later.").arg(to)};
-    return {true, QStringLiteral("Sent to %1. Its read-only agent answers as a message from %1; use wait to collect it.").arg(to)};
+    if (target == chat->db) return {false, QStringLiteral("Failed: %1 is this chat's own database.").arg(to)};
+    const QString address = addressIn(*target, dbs);
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        r.askers[{chat->db->dbId, target->dbId}] = chat;
+    }
+    if (const std::shared_ptr<ChatContext> c = listenerOf(target, chats, chat->db->dbId)) {
+        if (!c->running && chat->roomWoken)
+            return {false, QStringLiteral("Not delivered: %1's chat is idle, and this run began with a message, so it cannot "
+                                          "start another. Post it in a room, where %1 reads it when it next runs.")
+                               .arg(address)};
+        if (!deliver(*c, me, clean(body), false, progress)) return {false, QStringLiteral("Failed: %1's chat just closed.").arg(address)};
+        if (!progress) {
+            card(*chat, "out", {}, address, body);
+            card(*c, "in", {}, me, body);
+        }
+        return {true, progress ? QStringLiteral("Noted for %1.").arg(address)
+                               : QStringLiteral("Sent to %1's agent. Its answer comes as a message from %1; wait collects it.").arg(address)};
+    }
+    if (progress) return {true, QStringLiteral("Noted for %1.").arg(address)};
+    if (!target->responder || !target->responder->enqueue(RoomResponder::Question{me, {}, {}, body, chat, to}))
+        return {false, QStringLiteral("Failed: %1 is answering too many questions now; ask again later.").arg(address)};
+    card(*chat, "out", {}, address, body);
+    return {true, QStringLiteral("Sent to %1. It has no open chat, so a read-only agent answers from its binary as a message "
+                                 "from %1; wait collects it.")
+                      .arg(address)};
 }
 
 }  // namespace
@@ -109,34 +250,62 @@ namespace irc {
 bool enabled() { return databases::canOpenTab(); }
 
 QString databaseAddress(const DbContext& db) {
-    const QString base = baseName(db);
-    int before = 0;
-    for (const auto& d : databases::all()) {
-        if (d.get() == &db) break;
-        if (baseName(*d).compare(base, Qt::CaseInsensitive) == 0) ++before;
-    }
-    return before ? QStringLiteral("%1-%2").arg(base).arg(before + 1) : base;
+    Dbs all = databases::all();
+    const QString a = addressIn(db, all);
+    releaseOnUi(std::move(all));
+    return a;
 }
 
 std::shared_ptr<DbContext> databaseAt(const QString& address) {
     const QString want = address.trimmed();
     if (want.isEmpty() || want.startsWith(QLatin1Char('#'))) return nullptr;
-    for (const auto& db : databases::all())
-        if (databaseAddress(*db).compare(want, Qt::CaseInsensitive) == 0) return db;
-    return nullptr;
+    Dbs all = databases::all();
+    std::shared_ptr<DbContext> found;
+    for (const std::shared_ptr<DbContext>& db : all)
+        if (addressIn(*db, all).compare(want, Qt::CaseInsensitive) == 0) found = db;
+    releaseOnUi(std::move(all));
+    return found;
+}
+
+void attach(const std::shared_ptr<ChatContext>& chat) {
+    Registry& r = registry();
+    std::lock_guard<std::mutex> g(r.mu);
+    for (const std::weak_ptr<ChatContext>& w : r.chats)
+        if (same(w, chat)) return;
+    r.chats.push_back(chat);
+}
+
+void detach(const ChatContext* chat) {
+    Registry& r = registry();
+    std::lock_guard<std::mutex> g(r.mu);
+    // by address: the context may be gone already; an expired entry goes with it
+    std::erase_if(r.chats, [chat](const std::weak_ptr<ChatContext>& w) {
+        const std::shared_ptr<ChatContext> c = w.lock();
+        return !c || c.get() == chat;
+    });
 }
 
 void outgoing(const std::shared_ptr<ChatContext>& chat, const std::weak_ptr<OmcSession>& session, const QJsonObject& frame) {
     // routing writes the room's log and may wait on its lock: never on omc's event thread
     spawnThread([chat, session, frame]() mutable {
         const QString id = frame.value(QStringLiteral("id")).toString();
-        const Routed r = chat ? route(*chat, session, frame.value(QStringLiteral("to")).toString().trimmed(),
-                                      frame.value(QStringLiteral("body")).toString(), frame.value(QStringLiteral("progress")).toBool())
-                              : Routed{false, QStringLiteral("Failed: no chat.")};
+        Routed r{false, QStringLiteral("Failed: no chat.")};
+        Chats chats;
+        Dbs dbs;
+        if (chat && chat->db) {
+            chats = liveChats();
+            dbs = databases::all();
+            const QString me = addressIn(*chat->db, dbs);
+            const QString to = frame.value(QStringLiteral("to")).toString().trimmed();
+            const QString body = frame.value(QStringLiteral("body")).toString();
+            const bool progress = frame.value(QStringLiteral("progress")).toBool();
+            r = to.startsWith(QLatin1Char('#')) ? toRoom(chat, me, to, body, progress, chats, dbs)
+                                                : toDatabase(chat, me, to, body, progress, chats, dbs);
+        }
         if (const std::shared_ptr<OmcSession> s = session.lock())
             s->sendControl(QJsonObject{{"type", "irc_outgoing_result"}, {"id", id}, {"ok", r.ok}, {"text", r.text}});
-        // the chat (and its database) go away on the UI thread, never on this one: this thread keeps no reference
-        QMetaObject::invokeMethod(uiAnchor(), [keep = std::move(chat)] {}, Qt::QueuedConnection);
+        // the chats and databases go away on the UI thread, never on this one: this thread keeps no reference
+        releaseOnUi(std::make_tuple(std::move(chat), std::move(chats), std::move(dbs)));
     });
 }
 
@@ -147,9 +316,7 @@ bool userPost(const QString& room, const QString& body, QString* error) {
     m.body = body;
     const std::optional<RoomMessage> posted = RoomStore::instance().post(m, error);
     if (!posted) return false;
-    if (RikuganConfig::instance().roomsAutoAnswer)
-        for (const auto& db : databases::all())
-            if (db->responder) db->responder->enqueue(RoomResponder::Question{QStringLiteral("you"), posted->room, posted->id, posted->body, {}, {}});
+    spread(*posted, nullptr, {}, true, liveChats(), databases::all());  // UI thread: the references end here
     return true;
 }
 
@@ -185,7 +352,7 @@ void RoomResponder::stop() {
 namespace {
 
 // One question, answered by a read-only agent of `db`. The agent's context ends here, before the caller lets the
-// database go on the UI thread.
+// database go on the UI thread; the asking chat is handed back to it.
 void answerOne(const std::shared_ptr<DbContext>& db, const RoomResponder::Question& q, const std::shared_ptr<CancelToken>& token) {
     const QString me = irc::databaseAddress(*db);
     const QString task = renderPrompt(promptPiece("prompts/agents/room_answer.md"),
@@ -206,24 +373,25 @@ void answerOne(const std::shared_ptr<DbContext>& db, const RoomResponder::Questi
     if (token->cancelled()) return;
     const QString answer = clean(out.text);
     const bool none = answer.isEmpty() || answer.startsWith(QLatin1String("NO_ANSWER"));
+    std::shared_ptr<ChatContext> asker = q.asker.lock();
     if (q.room.isEmpty()) {
         // a direct question always gets an answer, so the asker's wait ends
         const QString text = !none ? answer
                              : !out.error.isEmpty() ? QStringLiteral("%1 could not answer: %2").arg(me, out.error)
                                                     : QStringLiteral("%1 found nothing in its database to answer that.").arg(me);
-        deliverTo(q.asker, q.replyAs, text);
-        return;
+        if (asker && deliver(*asker, q.replyAs, text, false)) card(*asker, "in", {}, me, text);
+    } else if (!none) {  // a room hears only from databases with something to say
+        RoomMessage m;
+        m.room = q.room;
+        m.type = QStringLiteral("answer");
+        m.from = me;
+        m.replyTo = q.replyTo;
+        m.body = answer;
+        QString error;
+        if (!RoomStore::instance().post(m, &error)) log(QStringLiteral("rooms: %1's answer in #%2 not saved: %3").arg(me, q.room, error));
+        if (asker && deliver(*asker, me, QStringLiteral("[#%1] %2").arg(q.room, answer), false)) card(*asker, "in", q.room, me, answer);
     }
-    if (none) return;  // a room hears only from databases with something to say
-    RoomMessage m;
-    m.room = q.room;
-    m.type = QStringLiteral("answer");
-    m.from = me;
-    m.replyTo = q.replyTo;
-    m.body = answer;
-    QString error;
-    if (!RoomStore::instance().post(m, &error)) log(QStringLiteral("rooms: %1's answer in #%2 not saved: %3").arg(me, q.room, error));
-    deliverTo(q.asker, me, QStringLiteral("(in #%1) %2").arg(q.room, answer));
+    releaseOnUi(std::move(asker));
 }
 
 }  // namespace
@@ -248,7 +416,7 @@ void RoomResponder::run(std::shared_ptr<State> st, std::weak_ptr<DbContext> weak
         }
         answerOne(db, q, st->token);
         // the database goes away on the UI thread, never on this one
-        QMetaObject::invokeMethod(uiAnchor(), [keep = std::move(db)] {}, Qt::QueuedConnection);
+        releaseOnUi(std::move(db));
     }
 }
 

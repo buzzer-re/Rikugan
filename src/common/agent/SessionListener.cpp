@@ -55,7 +55,15 @@ void SessionListener::onFrame(std::string_view type, const std::string& json) {
         std::lock_guard<std::mutex> g(mu_);
         fn = frame_;
     }
-    if (fn) fn(type, json);
+    if (!fn) return;
+    // a run's end, for runs omc starts itself (ChatSession): only that it ended, never the run's messages again (they
+    // came as message_end, and a long run's copy would be parsed on the UI thread)
+    if (type == "agent_end") {
+        static const std::string kEnd = R"({"type":"agent_end"})";
+        fn(type, kEnd);
+        return;
+    }
+    fn(type, json);
 }
 
 void SessionListener::onHostToolCall(const QJsonObject& call) {
