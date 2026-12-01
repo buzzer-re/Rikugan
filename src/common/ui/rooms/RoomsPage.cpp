@@ -18,6 +18,7 @@
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -104,6 +105,13 @@ QString preview(const RoomMessage& m) {
     return displayName(m.from) + QStringLiteral(": ") + first;
 }
 
+// "b.bndb is typing", "a and b are typing", "3 databases are typing" (without the dots)
+QString typingText(const QStringList& who) {
+    if (who.size() == 1) return QObject::tr("%1 is typing").arg(who.first());
+    if (who.size() == 2) return QObject::tr("%1 and %2 are typing").arg(who[0], who[1]);
+    return QObject::tr("%n databases are typing", nullptr, int(who.size()));
+}
+
 }  // namespace
 
 RoomsPage::RoomsPage(QWidget* parent) : QWidget(parent) {
@@ -188,6 +196,18 @@ RoomsPage::RoomsPage(QWidget* parent) : QWidget(parent) {
     scroll_->setWidget(stream_);
     scroll_->viewport()->installEventFilter(this);
     col->addWidget(scroll_, 1);
+    // "b.bndb is typing…" while another database's agent writes an answer here
+    typing_ = new QLabel(pane);
+    typing_->setObjectName(QStringLiteral("roomsTyping"));
+    typing_->setTextFormat(Qt::PlainText);
+    typing_->hide();
+    col->addWidget(typing_);
+    typingDots_ = new QTimer(this);  // runs only while someone types and the page shows
+    typingDots_->setInterval(450);
+    connect(typingDots_, &QTimer::timeout, this, [this] {
+        dots_ = (dots_ + 1) % 4;
+        showTyping();
+    });
     // the composer
     auto* composer = new QWidget(pane);
     composer->setObjectName(QStringLiteral("roomsComposer"));
@@ -258,6 +278,26 @@ void RoomsPage::setShown(bool shown) {
     refresh();
 }
 
+QString RoomsPage::typingLine() const { return typing_->isHidden() ? QString() : typing_->text().trimmed(); }
+
+// The selected room's "… is typing" line, its dots moving only while it shows.
+void RoomsPage::showTyping() {
+    const QString id = selectedRoom();
+    const QStringList who = id.isEmpty() ? QStringList() : RoomStore::instance().typing(id);
+    if (who.isEmpty()) {
+        typingDots_->stop();
+        typing_->hide();
+        return;
+    }
+    typing_->setText(typingText(who) + QString(dots_, QLatin1Char('.')) + QString(3 - dots_, QLatin1Char(' ')));
+    typing_->show();
+    if (shown_ && isVisible()) {
+        if (!typingDots_->isActive()) typingDots_->start();
+    } else {
+        typingDots_->stop();
+    }
+}
+
 void RoomsPage::refresh(const QString& changed) {
     Q_UNUSED(changed);
     const QList<RoomInfo> rooms = RoomStore::instance().rooms();
@@ -286,13 +326,14 @@ void RoomsPage::refresh(const QString& changed) {
         Q_EMIT unreadChanged(unread);
     }
     showRoom(current, selected != shownRoom_);
+    showTyping();
 }
 
 void RoomsPage::fillList(const QList<RoomInfo>& rooms, const QString& selected) {
     const Theme& t = theme();
     const QSignalBlocker block(list_);
     list_->clear();
-    auto addRow = [&](const QString& id, const QString& sub, int fresh) {
+    auto addRow = [&](const QString& id, const QString& sub, int fresh, bool typing) {
         auto* item = new QListWidgetItem(list_);
         item->setData(Qt::UserRole, id);
         item->setData(Qt::AccessibleTextRole, QStringLiteral("# ") + id);  // the row widget paints it
@@ -319,7 +360,9 @@ void RoomsPage::fillList(const QList<RoomInfo>& rooms, const QString& selected) 
         g->addLayout(top);
         QLabel* last = plainLabel(QString(), w);
         last->setFont(t.uiSmall);
-        last->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(t.fg3.name()));
+        // someone writing an answer there shows instead of the last message
+        last->setStyleSheet(QStringLiteral("QLabel { color: %1; %2}").arg((typing ? t.agent : t.fg3).name(),
+                                                                          typing ? QStringLiteral("font-style: italic; ") : QString()));
         last->setText(QFontMetrics(t.uiSmall).elidedText(sub, Qt::ElideRight, std::max(80, list_->viewport()->width() - 24)));
         g->addWidget(last);
         item->setSizeHint(w->sizeHint());
@@ -327,10 +370,14 @@ void RoomsPage::fillList(const QList<RoomInfo>& rooms, const QString& selected) 
         if (id == selected) list_->setCurrentItem(item);
     };
     for (const RoomInfo& r : rooms) {
+        const QStringList who = RoomStore::instance().typing(r.id);
         const QList<RoomMessage> last = RoomStore::instance().messages(r.id, 1);
-        addRow(r.id, last.isEmpty() ? tr("no messages") : preview(last.first()), std::max(0, r.messages - seen_.value(r.id, 0)));
+        const QString sub = !who.isEmpty() ? typingText(who)
+                            : last.isEmpty() ? tr("no messages")
+                                             : preview(last.first());
+        addRow(r.id, sub, std::max(0, r.messages - seen_.value(r.id, 0)), !who.isEmpty());
     }
-    if (!pendingRoom_.isEmpty()) addRow(pendingRoom_, tr("new: send a message to start it"), 0);
+    if (!pendingRoom_.isEmpty()) addRow(pendingRoom_, tr("new: send a message to start it"), 0, false);
     body_->setCurrentIndex(list_->count() ? 1 : 0);
 }
 
@@ -569,6 +616,7 @@ void RoomsPage::restyle() {
                                  "#roomsHead { background: %4; border-bottom: 1px solid %2; }"
                                  "#roomsMembers, #roomsNote, #roomsEmpty, #roomsStreamEmpty { color: %5; }"
                                  "#roomsDay { color: %5; padding: 10px 0 2px 0; }"
+                                 "#roomsTyping { color: %10; font-style: italic; padding: 3px 16px; background: %4; }"
                                  "#roomsStream, #roomsScroll { background: %4; }"
                                  "#roomsComposer { background: %1; border-top: 1px solid %2; }"
                                  "#roomsInput { background: %4; color: %6; border: 1px solid %7; border-radius: 8px; padding: 4px 6px; }"
@@ -576,7 +624,8 @@ void RoomsPage::restyle() {
                                  "#roomsPost { background: %8; color: %9; border: none; border-radius: 8px; padding: 6px 16px; }"
                                  "#roomsPost:disabled { background: %7; }")
                       .arg(t.bg2.name(), t.line.name(), t.accentSoft.name(), t.bg.name(), t.fg3.name(), t.fg.name(), t.line2.name(),
-                           t.accent.name(), t.accentFg.name()));
+                           t.accent.name(), t.accentFg.name())
+                      .arg(t.agent.name()));
 }
 
 }  // namespace rk::ui

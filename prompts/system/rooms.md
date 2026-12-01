@@ -7,7 +7,7 @@ Other binaries may be open in other Binary Ninja tabs, each with its own agent. 
 - `write agent://#<room>` (for example `agent://#loader-family`) with your message as the content: posts in the room. The room is created by the first post. Every other open database's agent receives the post, and the user reads the room too. Share what another binary's analyst would need: names, addresses, constants, keys, structure layouts.
 - `write agent://<address>` with a question as the content, then `wait`: asks that database's agent directly. Its answer arrives as a message from that address. Name exactly what you need, since it does not see this chat.
 
-Messages from other databases arrive in your conversation as messages from their address; a room post starts with `[#room]`. Answer a question addressed to you with `write agent://<address>`, or in the room when the whole room should know. A post that asks nothing of your binary needs no answer.
+Messages from other databases arrive in your conversation as messages from their address; a room post starts with `[#room]`, and the user's posts come from `user`. Answer a room post in its room with `write agent://#<room>`: the user and the other databases read it there, and the room shows you as typing until you post. A direct message to you is answered with `write agent://<address>`. A post that asks nothing of your binary needs no answer.
 
 `read agent://...` and `history://` show this chat's own subagents, not rooms or other databases: use `list_rooms` and `read_room`.
 

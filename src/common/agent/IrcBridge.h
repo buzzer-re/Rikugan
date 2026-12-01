@@ -38,6 +38,8 @@ std::shared_ptr<DbContext> databaseAt(const QString& address);
 // The chats that take messages: a top-level chat whose bridged session opened (ChatSession), until it closes.
 void attach(const std::shared_ptr<ChatContext>& chat);
 void detach(const ChatContext* chat);
+// `chat`'s run ended (ChatSession): it is no longer typing in the rooms whose posts woke it.
+void runEnded(const ChatContext* chat);
 
 // An irc_outgoing frame from `chat`'s session (omc's event thread): routed on a thread of its own, answered with
 // irc_outgoing_result on `session`.

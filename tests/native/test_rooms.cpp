@@ -252,7 +252,10 @@ private Q_SLOTS:
                                  write("agent://#loader-family", "say:b.bndb shares the RC4 key")}));
         QVERIFY(r.done);
         QVERIFY(r.cards.isEmpty());
-        const QList<rk::RoomMessage> posts = rk::RoomStore::instance().messages("loader-family", 0);
+        // the posts only: b's answer may already be there
+        QList<rk::RoomMessage> posts;
+        for (const rk::RoomMessage& m : rk::RoomStore::instance().messages("loader-family", 0))
+            if (m.type == QLatin1String("post")) posts << m;
         QCOMPARE(posts.size(), 2);
         QCOMPARE(posts.first().from, QString("a.bndb"));
         const auto got = answer("loader-family", posts.last().id, "b.bndb");
@@ -381,6 +384,99 @@ private Q_SLOTS:
         QTest::qWait(1000);
         QCOMPARE(wa.busyOn, 1);  // only its own prompt
         QVERIFY(wa.rooms.isEmpty());
+    }
+
+    // A chat that answers a room post by messaging its sender (a database, or the user) answers in the room: the room
+    // gets the answer under the post, and the asking chat gets it too.
+    void replyToARoomPostLandsInTheRoom() {
+        rk::ChatSession chatA(a, a->chats->create()), chatB(b, b->chats->create());
+        Watch wa, wb;
+        watch(chatA, wa);
+        watch(chatB, wb);
+        runIn(chatB, wb, "say:ready");
+        runIn(chatA, wa, calls({write("agent://#replies", calls({write("agent://a.bndb", "the key is at 0x40a000")})),
+                                QJsonArray{"wait", QJsonObject{}}}));
+        const QList<rk::RoomMessage> first = rk::RoomStore::instance().messages("replies", 0);
+        QVERIFY(!first.isEmpty());
+        const auto got = answer("replies", first.first().id, "b.bndb");
+        QVERIFY2(got, qPrintable(wb.tools.join('\n')));
+        QCOMPARE(got->body, QString("the key is at 0x40a000"));
+        QVERIFY2(rktest::waitFor([&] { return !wb.tools.isEmpty() && wb.tools.last().contains("Answered a.bndb's post in #replies"); }, 30000),
+                 qPrintable(wb.tools.join('\n')));
+        bool reached = false;
+        for (const QString& f : wa.tools + wa.messages) reached |= f.contains("the key is at 0x40a000") && !f.contains("calls:");
+        QVERIFY2(reached, qPrintable((wa.tools + wa.messages).join('\n')));
+        // only its first message back answers the post: a second one is a direct message again
+        QVERIFY(rktest::waitFor([&] { return !chatB.busy() && !chatA.busy(); }, 30000));
+
+        // the user's post: "user" is no database, so its answer can only be the room's
+        QString error;
+        QVERIFY(rk::irc::userPost("asks", calls({write("agent://user", "answered for you")}), &error));
+        const QString post = rk::RoomStore::instance().messages("asks", 0).first().id;
+        QVERIFY(answer("asks", post, "a.bndb"));
+        QVERIFY(answer("asks", post, "b.bndb"));
+        QVERIFY(rktest::waitFor([&] { return !chatB.busy() && !chatA.busy(); }, 30000));
+        // with no room post from the user to answer, writing to "user" says where the user reads
+        const Run lone = run(calls({write("agent://user", "hello")}));
+        QVERIFY2(lone.tools.value(0).contains("the user is not a database"), qPrintable(lone.tools.join('\n')));
+    }
+
+    // The room shows who is writing an answer: a woken chat until it posts or its run ends, a database's read-only
+    // agent while it looks. The page says so, and stops saying it.
+    void roomShowsWhoIsTyping() {
+        rk::ui::RoomsPage page;
+        page.resize(900, 600);
+        page.show();
+        page.setShown(true);
+        auto typing = [](const QString& room) { return rk::RoomStore::instance().typing(room); };
+        const QStringList both{"a.bndb", "b.bndb"};
+        {
+            rk::ChatSession chatA(a, a->chats->create()), chatB(b, b->chats->create());
+            Watch wa, wb;
+            watch(chatA, wa);
+            watch(chatB, wb);
+            runIn(chatA, wa, "say:ready");
+            runIn(chatB, wb, "say:ready");
+            QString error;
+            // both chats are woken and work (slow_tool) before posting their answers
+            QVERIFY(rk::irc::userPost("typing", calls({QJsonArray{"slow_tool", QJsonObject{}}, write("agent://#typing", "found it")}), &error));
+            QVERIFY2(rktest::waitFor([&] { return typing("typing") == both; }, 10000), qPrintable(typing("typing").join(',')));
+            // once the page lists the room (its refresh comes through the event loop)
+            QVERIFY(rktest::waitFor([&] {
+                page.selectRoom("typing");
+                return page.selectedRoom() == QLatin1String("typing");
+            }, 5000));
+            QVERIFY2(rktest::waitFor([&] { return page.typingLine().startsWith("a.bndb and b.bndb are typing"); }, 5000),
+                     qPrintable(page.typingLine()));
+            QVERIFY(rktest::waitFor([&] { return typing("typing").isEmpty(); }, 30000));
+            QVERIFY(rktest::waitFor([&] { return page.typingLine().isEmpty(); }, 5000));
+            // the first database to post answered in the room (the mock may let the second drop its script when the
+            // first's post arrives in its turn; its mark ends with its run then)
+            bool found = false;
+            for (const rk::RoomMessage& m : rk::RoomStore::instance().messages("typing", 0)) found |= m.body == QLatin1String("found it");
+            QVERIFY(found);
+            QVERIFY(rktest::waitFor([&] { return !chatA.busy() && !chatB.busy(); }, 30000));
+            // posting ends the typing at once, while the run goes on
+            QVERIFY(rk::irc::userPost("typing-post", calls({write("agent://#typing-post", "posted first"),
+                                                            QJsonArray{"slow_tool", QJsonObject{}}}),
+                                      &error));
+            QVERIFY(rktest::waitFor([&] {
+                int answers = 0;
+                for (const rk::RoomMessage& m : rk::RoomStore::instance().messages("typing-post", 0)) answers += m.body == QLatin1String("posted first");
+                return answers >= 1;
+            }, 30000));
+            QVERIFY(rktest::waitFor([&] { return typing("typing-post").size() < 2; }, 3000));
+            QVERIFY(chatA.busy() || chatB.busy());  // still in slow_tool
+            // a woken run that posts nothing stops typing when it ends
+            QVERIFY(rk::irc::userPost("typing-quiet", "say:nothing to add", &error));
+            QVERIFY(rktest::waitFor([&] { return wa.busyOn >= 3 && wb.busyOn >= 3 && !chatA.busy() && !chatB.busy(); }, 30000));
+            QVERIFY2(typing("typing-quiet").isEmpty(), qPrintable(typing("typing-quiet").join(',')));
+        }
+        // no chat open: the read-only agents answer, typing while they look
+        QString error;
+        QVERIFY(rk::irc::userPost("typing-agents", calls({QJsonArray{"slow_tool", QJsonObject{}}}), &error));
+        QVERIFY2(rktest::waitFor([&] { return typing("typing-agents") == both; }, 10000), qPrintable(typing("typing-agents").join(',')));
+        QVERIFY(rktest::waitFor([&] { return typing("typing-agents").isEmpty(); }, 60000));
     }
 
     // The page shows what other binaries wrote as text, and counts what arrived while it was hidden.

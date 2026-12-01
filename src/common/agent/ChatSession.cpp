@@ -544,7 +544,10 @@ void ChatSession::persistEntry() {
 void ChatSession::setBusy(bool busy) {
     busy_ = busy;
     ctx_->running = busy;
-    if (!busy) ctx_->roomWoken = false;
+    if (!busy) {
+        ctx_->roomWoken = false;
+        irc::runEnded(ctx_.get());  // done answering the room posts that woke it
+    }
     Q_EMIT busyChanged(busy);
 }
 

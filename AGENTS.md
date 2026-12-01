@@ -276,6 +276,13 @@ share it (`irc::databaseAddress`, also shown by `list_databases` and `list_rooms
   chat answers through its `RoomResponder` instead (owned by its `DbContext`, stopped in `stopBackgroundWork`): one
   silent read-only subagent at a time with only the host tools, at most 8 queued, prompt
   `prompts/agents/room_answer.md`; its answer goes to the room and to the asker, `NO_ANSWER` stays silent.
+- A chat's first message back to the sender of a room post it received (`write agent://<sender>`, or
+  `agent://user` for the user's posts) answers that post: it goes into the room under the post and to the chat that
+  posted it (`answerInRoom`). Posting in the room itself clears that.
+- Typing: while a chat's run that a room post woke lasts, and while a responder looks, the room marks that database
+  as typing (`RoomStore::setTyping`, in memory, notifies the room). Its post clears the mark, and so does the end of
+  its run (`irc::runEnded` from `ChatSession::setBusy`). The Rooms page shows "… is typing" under the messages and in
+  the room list; its dots move only while it shows.
 - Loop guard: a run that a message woke (`ChatContext::roomWoken`) wakes no idle chat with what it sends. Its posts
   still reach busy chats and the room, and a message to an idle chat is refused with a reason. Two databases cannot
   keep each other running.

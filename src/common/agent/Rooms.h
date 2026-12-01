@@ -5,6 +5,7 @@
 // (writes under the room's lock file, so a second Rikugan on the machine can share the folder). Thread-safe.
 #include <optional>
 
+#include <QHash>
 #include <QJsonObject>
 #include <QList>
 #include <QPointer>
@@ -53,6 +54,13 @@ public:
     QList<RoomMessage> messages(const QString& room, int limit = 200) const;
     std::optional<RoomMessage> message(const QString& room, const QString& id) const;
 
+    // Who is writing an answer in `room` now (a database's address), for "… is typing": this process only, never
+    // stored. Marks count, so two runs of one database clear one at a time; a mark older than kTypingMs is ignored
+    // (an answer that never came). Each change notifies the room.
+    static constexpr qint64 kTypingMs = 10 * 60 * 1000;
+    void setTyping(const QString& room, const QString& who, bool typing);
+    QStringList typing(const QString& room) const;  // sorted
+
     // A room changed (its id) or the list did (""). Construct-on-first-use on the UI thread.
     ChangeNotifier* notifier();
     // Tests: another root.
@@ -63,8 +71,14 @@ private:
     QString root() const;
     QString dirOf(const QString& id) const;
 
+    struct Typing {
+        int count = 0;
+        qint64 since = 0;
+    };
+
     QString rootOverride_;
     QPointer<ChangeNotifier> notifier_;
+    QHash<QString, QHash<QString, Typing>> typing_;  // room -> who -> mark, under the store's lock
 };
 
 }  // namespace rk

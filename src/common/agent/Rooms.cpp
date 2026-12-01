@@ -155,6 +155,11 @@ std::optional<RoomMessage> RoomStore::post(RoomMessage m, QString* error) {
             *error = QStringLiteral("cannot write %1: %2").arg(log.fileName(), log.errorString());
             return std::nullopt;
         }
+        // its answer is here: the sender is no longer typing in this room
+        if (auto it = typing_.find(id); it != typing_.end()) {
+            it->remove(m.from);
+            if (it->isEmpty()) typing_.erase(it);
+        }
         n = notifier_;
     }
     if (n) ChangeNotifier::post(n, id);
@@ -202,6 +207,43 @@ std::optional<RoomMessage> RoomStore::message(const QString& room, const QString
     for (const RoomMessage& m : messages(room, 0))
         if (m.id == id) return m;
     return std::nullopt;
+}
+
+void RoomStore::setTyping(const QString& room, const QString& who, bool typing) {
+    const QString id = slug(room);
+    if (id.isEmpty() || who.isEmpty()) return;
+    QPointer<ChangeNotifier> n;
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        QHash<QString, Typing>& in = typing_[id];
+        Typing& t = in[who];
+        const bool was = t.count > 0;
+        if (typing) {
+            ++t.count;
+            t.since = QDateTime::currentMSecsSinceEpoch();
+        } else if (t.count > 0) {
+            --t.count;
+        }
+        const bool now = t.count > 0;
+        if (!now) in.remove(who);
+        if (in.isEmpty()) typing_.remove(id);
+        if (was == now) return;
+        n = notifier_;
+    }
+    if (n) ChangeNotifier::post(n, id);
+}
+
+QStringList RoomStore::typing(const QString& room) const {
+    const QString id = slug(room);
+    const qint64 oldest = QDateTime::currentMSecsSinceEpoch() - kTypingMs;
+    QStringList out;
+    std::lock_guard<std::mutex> g(g_mu);
+    const auto it = typing_.constFind(id);
+    if (it == typing_.constEnd()) return out;
+    for (auto t = it->constBegin(); t != it->constEnd(); ++t)
+        if (t->count > 0 && t->since >= oldest) out << t.key();
+    out.sort(Qt::CaseInsensitive);
+    return out;
 }
 
 }  // namespace rk

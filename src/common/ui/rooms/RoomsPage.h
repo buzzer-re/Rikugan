@@ -18,6 +18,7 @@ QT_FORWARD_DECLARE_CLASS(QPushButton)
 QT_FORWARD_DECLARE_CLASS(QScrollArea)
 QT_FORWARD_DECLARE_CLASS(QSplitter)
 QT_FORWARD_DECLARE_CLASS(QStackedWidget)
+QT_FORWARD_DECLARE_CLASS(QTimer)
 QT_FORWARD_DECLARE_CLASS(QVBoxLayout)
 
 namespace rk::ui {
@@ -33,6 +34,8 @@ public:
     void setShown(bool shown);
     // tests: the shown messages as "sender: text" lines
     QString streamText() const;
+    // tests: the selected room's "… is typing" line, empty when nobody types
+    QString typingLine() const;
 
 Q_SIGNALS:
     void backRequested();
@@ -61,6 +64,7 @@ private:
     void post();
     void newRoom();
     void restyle();
+    void showTyping();
 
     QString pendingRoom_;       // a room named with New room, not posted in yet
     QHash<QString, int> seen_;  // room -> messages seen
@@ -87,6 +91,9 @@ private:
     QPlainTextEdit* input_ = nullptr;
     QPushButton* send_ = nullptr;
     QLabel* note_ = nullptr;
+    QLabel* typing_ = nullptr;
+    QTimer* typingDots_ = nullptr;
+    int dots_ = 0;
 };
 
 }  // namespace rk::ui

@@ -78,6 +78,15 @@ struct Registry {
     std::vector<std::weak_ptr<ChatContext>> chats;
     // (asking database id, asked database id) -> the chat that asked last: the asked database's reply goes to it
     std::map<std::pair<QString, QString>, std::weak_ptr<ChatContext>> askers;
+    // A room post a chat received, by (that chat, the sender's name as the chat saw it, lowercase): the chat's
+    // first message back to that sender answers the post, so it goes into the room too.
+    struct Pending {
+        QString room, postId;
+        std::weak_ptr<ChatContext> asker;  // the chat that posted (none for the user's posts)
+    };
+    std::map<std::pair<const ChatContext*, QString>, Pending> replies;
+    // The rooms a chat is typing in (its run was woken by their posts), cleared when the run ends: (room, address).
+    std::map<const ChatContext*, std::vector<std::pair<QString, QString>>> typingBy;
 };
 
 Registry& registry() {
@@ -154,11 +163,20 @@ int spread(const RoomMessage& posted, const std::shared_ptr<DbContext>& fromDb, 
     for (const std::shared_ptr<DbContext>& db : dbs) {
         if (db == fromDb) continue;
         if (const std::shared_ptr<ChatContext> c = listenerOf(db, chats, {})) {
-            if (!c->running && !mayWake) continue;  // it reads the room when it next runs
-            if (deliver(*c, from, text, true)) {
-                card(*c, "in", posted.room, posted.from, posted.body);
-                ++reached;
+            const bool idle = !c->running;
+            if (idle && !mayWake) continue;  // it reads the room when it next runs
+            if (!deliver(*c, from, text, true)) continue;
+            card(*c, "in", posted.room, posted.from, posted.body);
+            ++reached;
+            const QString address = addressIn(*db, dbs);
+            {
+                Registry& r = registry();
+                std::lock_guard<std::mutex> g(r.mu);
+                r.replies[{c.get(), from.toLower()}] = Registry::Pending{posted.room, posted.id, asker};
+                // woken for this post: its run is the answer being written
+                if (idle) r.typingBy[c.get()].emplace_back(posted.room, address);
             }
+            if (idle) RoomStore::instance().setTyping(posted.room, address, true);
         } else if (mayWake && db->responder &&
                    db->responder->enqueue(RoomResponder::Question{posted.from, posted.room, posted.id, posted.body, asker, {}})) {
             ++reached;
@@ -174,6 +192,13 @@ struct Routed {
 
 Routed toRoom(const std::shared_ptr<ChatContext>& chat, const QString& me, const QString& room, const QString& body, bool progress,
               const Chats& chats, const Dbs& dbs) {
+    {
+        // posting in the room answers the posts this chat got from it: its later messages are its own again
+        const QString id = RoomStore::slug(room);
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        std::erase_if(r.replies, [&](const auto& e) { return e.first.first == chat.get() && e.second.room == id; });
+    }
     RoomMessage m;
     m.room = room;
     m.from = me;
@@ -201,8 +226,46 @@ Routed toRoom(const std::shared_ptr<ChatContext>& chat, const QString& me, const
                       .arg(posted->room)};
 }
 
+// A chat's first message back to the sender of a room post it received answers that post: it goes into the room
+// (answering the post) and to the chat that posted it. nullopt when `to` sent this chat no room post.
+std::optional<Routed> answerInRoom(const std::shared_ptr<ChatContext>& chat, const QString& me, const QString& to,
+                                   const QString& body) {
+    std::optional<Registry::Pending> pending;
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        const auto it = r.replies.find({chat.get(), to.toLower()});
+        if (it == r.replies.end()) return std::nullopt;
+        pending = it->second;
+        r.replies.erase(it);
+    }
+    RoomMessage m;
+    m.room = pending->room;
+    m.type = QStringLiteral("answer");
+    m.from = me;
+    m.fromChat = chat->chatId;
+    m.replyTo = pending->postId;
+    m.body = body;
+    QString error;
+    const std::optional<RoomMessage> posted = RoomStore::instance().post(m, &error);
+    if (!posted) return Routed{false, QStringLiteral("Failed: %1.").arg(error)};
+    card(*chat, "out", posted->room, {}, posted->body);
+    std::shared_ptr<ChatContext> asker = pending->asker.lock();
+    bool delivered = false;
+    // the loop guard holds here too: a woken run does not wake an idle asker, which reads the room when it next runs
+    if (asker && (asker->running || !chat->roomWoken)) {
+        delivered = deliver(*asker, me, QStringLiteral("[#%1] %2").arg(posted->room, clean(posted->body)), false);
+        if (delivered) card(*asker, "in", posted->room, me, posted->body);
+    }
+    releaseOnUi(std::move(asker));
+    return Routed{true, delivered ? QStringLiteral("Answered %1's post in #%2; %1 got the answer too.").arg(to, posted->room)
+                                  : QStringLiteral("Answered %1's post in #%2, where %1 reads it.").arg(to, posted->room)};
+}
+
 Routed toDatabase(const std::shared_ptr<ChatContext>& chat, const QString& me, const QString& to, const QString& body,
                   bool progress, const Chats& chats, const Dbs& dbs) {
+    if (!progress)
+        if (std::optional<Routed> r = answerInRoom(chat, me, to, body)) return *r;
     std::shared_ptr<DbContext> target;
     for (const std::shared_ptr<DbContext>& d : dbs)
         if (addressIn(*d, dbs).compare(to, Qt::CaseInsensitive) == 0) target = d;
@@ -210,6 +273,9 @@ Routed toDatabase(const std::shared_ptr<ChatContext>& chat, const QString& me, c
         QStringList names;
         for (const std::shared_ptr<DbContext>& d : dbs)
             if (d != chat->db) names << addressIn(*d, dbs);
+        if (to.compare(QLatin1String("user"), Qt::CaseInsensitive) == 0 || to.compare(QLatin1String("you"), Qt::CaseInsensitive) == 0)
+            return {false, QStringLiteral("Failed: the user is not a database. The user reads the rooms: answer in the "
+                                          "room with write agent://#<room>.")};
         return {false, QStringLiteral("Failed: no open database or room is named \"%1\". Rooms start with #. %2")
                            .arg(to, names.isEmpty() ? QStringLiteral("No other database is open.")
                                                     : QStringLiteral("Open databases: %1.").arg(names.join(QStringLiteral(", "))))};
@@ -276,13 +342,35 @@ void attach(const std::shared_ptr<ChatContext>& chat) {
 }
 
 void detach(const ChatContext* chat) {
-    Registry& r = registry();
-    std::lock_guard<std::mutex> g(r.mu);
-    // by address: the context may be gone already; an expired entry goes with it
-    std::erase_if(r.chats, [chat](const std::weak_ptr<ChatContext>& w) {
-        const std::shared_ptr<ChatContext> c = w.lock();
-        return !c || c.get() == chat;
-    });
+    std::vector<std::pair<QString, QString>> typing;
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        // by address: the context may be gone already; an expired entry goes with it
+        std::erase_if(r.chats, [chat](const std::weak_ptr<ChatContext>& w) {
+            const std::shared_ptr<ChatContext> c = w.lock();
+            return !c || c.get() == chat;
+        });
+        std::erase_if(r.replies, [chat](const auto& e) { return e.first.first == chat; });
+        if (const auto it = r.typingBy.find(chat); it != r.typingBy.end()) {
+            typing = std::move(it->second);
+            r.typingBy.erase(it);
+        }
+    }
+    for (const auto& [room, who] : typing) RoomStore::instance().setTyping(room, who, false);
+}
+
+void runEnded(const ChatContext* chat) {
+    std::vector<std::pair<QString, QString>> typing;
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        if (const auto it = r.typingBy.find(chat); it != r.typingBy.end()) {
+            typing = std::move(it->second);
+            r.typingBy.erase(it);
+        }
+    }
+    for (const auto& [room, who] : typing) RoomStore::instance().setTyping(room, who, false);
 }
 
 void outgoing(const std::shared_ptr<ChatContext>& chat, const std::weak_ptr<OmcSession>& session, const QJsonObject& frame) {
@@ -369,6 +457,20 @@ void answerOne(const std::shared_ptr<DbContext>& db, const RoomResponder::Questi
     spec.silent = true;
     spec.maxTurns = kAnswerTurns;
     spec.hostToolsOnly = true;
+    // the room sees this database writing while its agent looks, until its answer is posted (which clears the mark)
+    // or the question ends without one
+    struct Typing {
+        QString room, who;
+        Typing(QString r, QString w) : room(std::move(r)), who(std::move(w)) {
+            if (!room.isEmpty()) RoomStore::instance().setTyping(room, who, true);
+        }
+        ~Typing() {
+            if (!room.isEmpty()) RoomStore::instance().setTyping(room, who, false);
+        }
+        Typing(const Typing&) = delete;
+        Typing& operator=(const Typing&) = delete;
+    };
+    const Typing typing(q.room, me);
     const SubagentOutcome out = runSubagent(*ctx, spec, token);
     if (token->cancelled()) return;
     const QString answer = clean(out.text);
