@@ -80,17 +80,37 @@ The agent can read, write and edit files, search them, run shell commands, searc
 
 ### The panel
 
-Every turn shows as a timeline of the model's thinking, its tool calls, subagents with their live progress, and permission and plan cards. Click an address or a symbol to jump there, and undo a database change from its own row. The strip above the timeline shows what Rikugan is doing, its todo list and the goal it works toward. Ctrl+K opens every command, Ctrl+M the model and thinking level, and Ctrl+J the agents, which you can steer or stop. Chats are named after their first exchange, and the colours follow the host's light or dark theme. You can paste or drop images into the message box.
+Every turn shows as a timeline of the model's thinking, its tool calls, subagents with their live progress, and permission and plan cards. Click an address or a symbol to jump there, and undo a database change from its own row. The strip above the timeline shows what Rikugan is doing, its todo list and the goal it works toward. Ctrl+K opens every command, Ctrl+M the model and thinking level, and Ctrl+J the agents, which you can steer or stop. Chats are named after their first exchange, and the colours follow the host's light or dark theme. You can paste or drop images and files into the message box, and each chat keeps the message you have not sent yet.
+
+Type `@` to bring part of the database along with a message. Pick what to bring (a function's information, its pseudocode, its disassembly, its callers and callees, your selection, a finding or an artifact), then the function, filtered as you type its name, so `@xrefs:decr` finds `decrypt_config`. Typing a name right after the `@`, as in `@rc4`, finds the function directly.
+
+|![The @ list after @xrefs:decr, offering decrypt_config and decrypt_string](docs/releases/v2.1.0/mentions.png)|
+|:--:|
+|`@xrefs:` lists the functions, filtered by the name you type|
 
 The expand button in the panel's header (in Binary Ninja, also Plugins → Rikugan → Open in Full Window) turns Rikugan into a full-window view, with the chat in a tab beside the disassembly and the chats of every open database listed at its right. The same button puts it back. In Binary Ninja, the sidebar's Open in pane puts the panel beside the disassembly.
 
 ### Several databases (Binary Ninja)
 
-Ask Rikugan to open another file and it opens it in a new tab once you agree. A subagent can then work on that tab, or on any other open one, to compare two builds or to look something up in a library. In the full-window view the chat list shows the chats of every tab, so you can move between them.
+Ask Rikugan to open another file and it opens it in a new tab once you agree. The agent can then read any open tab with its analysis tools, or hand a subagent the work there, to compare two builds or to look something up in a library. In the full-window view the chat list shows the chats of every tab, so you can move between them.
 
-### Memory
+The agents of the open tabs also talk to each other. An agent sends another database a question, or posts in a shared room such as `#loader-family`, and the other databases' chats receive it and answer from their own binaries. Each message shows as a card in both chats. The Rooms page shows every room as a conversation, with who is typing, and you can post there yourself to ask every open database at once.
 
-Rikugan saves its findings to `RIKUGAN.md` next to your database, and the next session starts from them.
+|![The Rooms page: dropper.exe and payload.dll answering in #loader-family, with payload.dll typing](docs/releases/v2.1.0/rooms.png)|
+|:--:|
+|Two stages of a loader compare their config handling in a room|
+
+### Findings, artifacts and memory
+
+Each database keeps a notebook of what Rikugan established about the binary: what a function does, a structure's layout, a key, an IOC. A second, read-only agent checks every new finding against the binary and marks it verified or rejected with its reason. The Findings page lists them with their status, and each one shows as a card in the chat.
+
+What Rikugan makes for you to keep, such as a report, a YARA rule, a script or bytes carved out of the binary, is saved as an artifact with its SHA-256. The Artifacts page shows each one in its own way and lets you copy or export it.
+
+|![The Findings page: five findings, verified, rejected, verifying and draft, with the verifier's reason](docs/releases/v2.1.0/findings.png)|
+|:--:|
+|Every finding is checked by a second agent that only reads the database|
+
+Rikugan also saves notes to `RIKUGAN.md` next to your database, and the next session starts from them.
 
 ### Skills and MCP
 
