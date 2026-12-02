@@ -148,9 +148,12 @@ omc events -> EventQueue -> one coalesced QEvent -> ChatSession::frame -> Transc
    `<scratch>/attachments/` with its sha256, text up to 32 KB inlined), then `<rikugan_context>`. Data inside a block
    cannot close it (`sanitize::neutralizeTag`). `stripContextPrefix` removes any run of these blocks for the transcript
    and the export, and `attachedFileNames` recovers the names for the user row. A message with mentions or files that
-   is sent while a run is busy waits in the queue instead of steering, since both need the worker. The composer binds
-   a token's target when it is inserted (`@pseudocode:0x401000`), from `Host::currentAddress` and
-   `Host::currentSelection`.
+   is sent while a run is busy waits in the queue instead of steering, since both need the worker. The composer
+   completes a token in two steps: `@` lists the kinds, a function kind turns into `@<kind>:` and lists
+   `Host::functions()` (the cursor's first, filtered by what follows the colon), and `@<name>` lists matching functions
+   directly. A function's target is its name when `isMentionName` accepts it and no other function has it, else its
+   address; `expandMentions` resolves a name again when the message goes out. `@here` and `@selection` bind
+   `Host::currentAddress` and `Host::currentSelection` at once.
 
 The panel: `TranscriptModel` turns frames, the replayed transcript and cards into flat rows (timeline nodes, tool
 rows, subagent task cards); which user messages show is decided by `typedUserText` (`agent/ChatExport.h`), shared

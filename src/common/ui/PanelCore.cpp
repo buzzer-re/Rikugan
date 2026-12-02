@@ -1139,6 +1139,7 @@ void PanelCore::Impl::build() {
         m.functionName = db->host->currentFunctionLabel();
         m.selection = db->host->currentSelection();
         m.decompiler = db->host->hasDecompiler();
+        m.functions = db->host->functions();
         constexpr int kListed = 30;
         for (const NotebookFinding& f : db->notebook->list().mid(0, kListed)) m.findings.append({f.id, f.summary});
         for (const SavedArtifact& a : db->artifactStore->list().mid(0, kListed)) m.artifacts.append({a.id, a.name});

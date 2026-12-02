@@ -24,6 +24,7 @@
 #include "common/agent/ChatSession.h"
 #include "common/agent/Databases.h"
 #include "common/agent/DbContext.h"
+#include "common/agent/Mentions.h"
 #include "common/agent/Notebook.h"
 #include "common/agent/Rooms.h"
 #include "common/agent/Subagents.h"
@@ -660,8 +661,10 @@ private Q_SLOTS:
         QVERIFY(rktest::waitFor([&] { return v.visualRect(idx).height() == closedH; }, 2000));
     }
 
-    // "@" offers what the cursor points at, inserts a bound token, greys what cannot be had, and Backspace takes a
-    // token whole; a dropped file becomes an attachment that stays with the draft and goes out with the message.
+    // "@" offers what a message can bring; a function kind goes on to the functions (the cursor's first, then by
+    // name, filtered as the user types), "@name" finds functions directly, Backspace edits a token like any text and
+    // brings the list back; what cannot be had is greyed. A dropped file becomes an attachment that stays with the
+    // draft and goes out with the message.
     void composerMentionsAndFiles() {
         rk::PanelCore panel;
         panel.resize(900, 700);
@@ -672,21 +675,56 @@ private Q_SLOTS:
         auto* composer = panel.findChild<rk::ui::Composer*>();
         QVERIFY(edit && composer);
         edit->setFocus();
+        // a function whose name only holds "sub_402": it must come after the one whose name starts with it
+        auto* fake = static_cast<rktest::FakeHost*>(db->host.get());
+        {
+            std::lock_guard<std::mutex> g(fake->mu);
+            fake->names.insert(0x400500, QStringLiteral("init_sub_402"));
+        }
+        // a kind, then its function
         QTest::keyClicks(edit, "explain @pse");
         QVERIFY(composer->mentionOpen());
         QTest::keyClick(edit, Qt::Key_Return);
-        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @pseudocode:0x401000 "));
+        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @pseudocode:"));
+        QVERIFY(composer->mentionOpen());  // now the functions
+        QTest::keyClicks(edit, "sub_402");
+        QTest::keyClick(edit, Qt::Key_Return);
+        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @pseudocode:sub_402000 "));
+        {
+            std::lock_guard<std::mutex> g(fake->mu);
+            fake->names.remove(0x400500);
+        }
         QVERIFY(!composer->mentionOpen());
         QVERIFY(shown(&panel)->rowCount() == 0);  // Enter took the mention, it sent nothing
+        // Backspace edits the token, and the list comes back to choose again
+        for (int i = 0; i < 6; ++i) QTest::keyClick(edit, Qt::Key_Backspace);
+        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @pseudocode:sub_4"));
+        QVERIFY(composer->mentionOpen());
+        QTest::keyClick(edit, Qt::Key_Return);  // the first match
+        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @pseudocode:sub_401000 "));
+        // the cursor's function comes first after the colon
+        QTest::keyClicks(edit, "@xrefs:");
+        QVERIFY(composer->mentionOpen());
+        QTest::keyClick(edit, Qt::Key_Return);
+        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @pseudocode:sub_401000 @xrefs:sub_401000 "));
+        // "@name" finds functions directly, and an address too
+        QTest::keyClicks(edit, "@sub_4020");
+        QVERIFY(composer->mentionOpen());
+        QTest::keyClick(edit, Qt::Key_Return);
+        QTest::keyClicks(edit, "@0x402010");
+        QTest::keyClick(edit, Qt::Key_Return);
+        QCOMPARE(edit->toPlainText(),
+                 QStringLiteral("explain @pseudocode:sub_401000 @xrefs:sub_401000 @pseudocode:sub_402000 @pseudocode:0x402010 "));
+        QCOMPARE(rk::findMentions(edit->toPlainText()).size(), 4);
         // nothing is selected in the host: the entry is there, greyed, and Enter does not take it
+        edit->setPlainText(QStringLiteral("explain "));
+        edit->moveCursor(QTextCursor::End);
         QTest::keyClicks(edit, "@selec");
         QVERIFY(composer->mentionOpen());
         QTest::keyClick(edit, Qt::Key_Return);
-        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @pseudocode:0x401000 @selec"));
+        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @selec"));
         QVERIFY(shown(&panel)->rowCount() == 0);
-        for (int i = 0; i < 7; ++i) QTest::keyClick(edit, Qt::Key_Backspace);  // "@selec" and the space
-        QCOMPARE(edit->toPlainText(), QStringLiteral("explain @pseudocode:0x401000"));
-        QTest::keyClick(edit, Qt::Key_Backspace);  // the whole token
+        for (int i = 0; i < 6; ++i) QTest::keyClick(edit, Qt::Key_Backspace);
         QCOMPARE(edit->toPlainText(), QStringLiteral("explain "));
 
         const QString file = dir.path() + "/notes.txt";

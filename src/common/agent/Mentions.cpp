@@ -39,6 +39,26 @@ bool parseAddress(const QString& s, uint64_t* out) {
     return ok;
 }
 
+// A function's start by its name: the exact name, else the only one that matches ignoring case.
+bool resolveFunction(DbContext& db, const QString& name, uint64_t* out) {
+    if (name.isEmpty()) return false;
+    std::optional<uint64_t> loose;
+    int looseCount = 0;
+    for (const FunctionRef& f : db.host->functions()) {
+        if (f.name == name) {
+            *out = f.start;
+            return true;
+        }
+        if (f.name.compare(name, Qt::CaseInsensitive) == 0) {
+            loose = f.start;
+            ++looseCount;
+        }
+    }
+    if (looseCount != 1) return false;
+    *out = *loose;
+    return true;
+}
+
 struct Unavailable {
     QString reason;
 };
@@ -100,7 +120,8 @@ QString run(DbContext& db, ChatContext& chat, const Mention& m, const std::share
                runTool(db, chat, tool, QJsonObject{{"address", hex(from)}, {"limit", limit}}, token);
     }
     uint64_t ea = 0;
-    if (!parseAddress(m.target, &ea)) throw Unavailable{QStringLiteral("no address")};
+    if (!parseAddress(m.target, &ea) && !resolveFunction(db, m.target, &ea))
+        throw Unavailable{m.target.isEmpty() ? QStringLiteral("no address") : QStringLiteral("no function named %1").arg(m.target)};
     return runTool(db, chat, tool, QJsonObject{{"address", hex(ea)}}, token);
 }
 
@@ -131,9 +152,17 @@ const QList<MentionKind>& mentionKinds() {
 }
 
 const QRegularExpression& mentionPattern() {
-    static const QRegularExpression re(
-        QStringLiteral(R"((?<![\w@])@(here|function|pseudocode|disassembly|xrefs|selection|finding|artifact)(?::([\w.-]+))?)"));
+    // a target is an address, a range, an id or a function name (ns::f, sub_401000.cold); it never ends in
+    // punctuation, so "see @pseudocode:main." leaves the period out
+    static const QRegularExpression re(QStringLiteral(
+        R"((?<![\w@])@(here|function|pseudocode|disassembly|xrefs|selection|finding|artifact)(?::([\w.$~:-]*[\w$~]))?)"));
     return re;
+}
+
+bool isMentionName(const QString& name) {
+    // starts like an identifier (never a digit, so never an address), ends on a name character
+    static const QRegularExpression re(QStringLiteral(R"(^[A-Za-z_.$~][\w.$~:-]*[\w$~]$|^[A-Za-z_$~]$)"));
+    return re.match(name).hasMatch();
 }
 
 QList<Mention> findMentions(const QString& text) {

@@ -45,6 +45,12 @@ public:
     QString databaseInstanceId() override { return QStringLiteral("test-db"); }
     std::optional<uint64_t> currentAddress() const override { return 0x401000; }
     QString currentFunctionLabel() const override { return QStringLiteral("sub_401000"); }
+    QList<rk::FunctionRef> functions() override {
+        std::lock_guard<std::mutex> g(mu);
+        QList<rk::FunctionRef> out;
+        for (auto it = names.cbegin(); it != names.cend(); ++it) out.append(rk::FunctionRef{it.key(), it.value()});
+        return out;
+    }
     void navigate(uint64_t) override {}
     bool isMainThread() const override { return QThread::currentThread() == QCoreApplication::instance()->thread(); }
     bool runOnMainThread(const std::function<void()>& fn, rk::MainAccess) override {

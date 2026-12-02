@@ -8,6 +8,7 @@
 #include <optional>
 
 #include <QFrame>
+#include <QHash>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -18,6 +19,7 @@
 
 #include "common/agent/Attachments.h"
 #include "common/agent/CommandRouter.h"
+#include "common/host/Host.h"
 
 QT_FORWARD_DECLARE_CLASS(QHBoxLayout)
 QT_FORWARD_DECLARE_CLASS(QLabel)
@@ -28,6 +30,7 @@ QT_FORWARD_DECLARE_CLASS(QVBoxLayout)
 namespace rk::ui {
 
 class PalettePopup;
+struct PaletteEntry;
 
 // What the "@" list offers, read when it opens (PanelCore fills it from the database).
 struct MentionContext {
@@ -38,6 +41,7 @@ struct MentionContext {
     bool decompiler = false;
     QList<QPair<QString, QString>> findings;   // id, summary (newest first)
     QList<QPair<QString, QString>> artifacts;  // id, name
+    QList<FunctionRef> functions;              // every function, for "@pseudocode:<name>" and "@<name>"
 };
 
 // What the user typed and attached and has not sent yet: each chat keeps its own.
@@ -127,6 +131,7 @@ private:
     void updateSlash();
     void updateMention();
     void acceptMention(const QString& key);
+    QList<PaletteEntry> mentionEntries(const QString& kind, const QString& query) const;
     void acceptCommand(const QString& key);
     void syncButton();
     void restyle();
@@ -152,6 +157,8 @@ private:
     PalettePopup* mention_ = nullptr;
     std::function<MentionContext()> mentionSource_;
     int mentionAt_ = -1;  // where the "@" being completed is
+    MentionContext mentionCtx_;               // read when the list opened
+    QHash<QString, int> mentionNameCount_;    // function name -> how many functions have it
     QList<CommandInfo> commands_;
     QStringList history_;
     int historyPos_ = -1;

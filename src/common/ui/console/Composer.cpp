@@ -195,22 +195,6 @@ void ComposerEdit::keyPressEvent(QKeyEvent* e) {
         Q_EMIT historyKey(1, &handled);
         if (handled) return;
     }
-    // Backspace right after an inserted mention (one with its target) takes the whole token
-    if (key == Qt::Key_Backspace && e->modifiers() == Qt::NoModifier && !textCursor().hasSelection()) {
-        QTextCursor c = textCursor();
-        const QString block = c.block().text();
-        const int pos = c.positionInBlock();
-        auto it = rk::mentionPattern().globalMatch(block);
-        while (it.hasNext()) {
-            const QRegularExpressionMatch m = it.next();
-            if (m.capturedEnd(0) != pos || m.capturedLength(2) == 0) continue;
-            c.setPosition(c.block().position() + int(m.capturedStart(0)));
-            c.setPosition(c.block().position() + pos, QTextCursor::KeepAnchor);
-            c.removeSelectedText();
-            setTextCursor(c);
-            return;
-        }
-    }
     QPlainTextEdit::keyPressEvent(e);
 }
 
@@ -356,69 +340,66 @@ void Composer::setMentionSource(std::function<MentionContext()> source) { mentio
 
 bool Composer::mentionOpen() const { return mention_ && mention_->isVisible(); }
 
-// "@" at a word start, and what follows it up to the cursor, filters the mentions. The list is built when it opens
-// (that reads the host: the cursor, the selection) and only filtered while the user types on.
+namespace {
+
+constexpr int kFunctionsListed = 40;
+
+bool isFunctionKind(const QString& kind) {
+    return kind == QLatin1String("function") || kind == QLatin1String("pseudocode") || kind == QLatin1String("disassembly") ||
+           kind == QLatin1String("xrefs");
+}
+
+// "0x401a30" (or plain hex digits with at least one a-f) as an address
+std::optional<uint64_t> typedAddress(const QString& s) {
+    bool ok = false;
+    if (s.startsWith(QLatin1String("0x"), Qt::CaseInsensitive) && s.size() > 2) {
+        const qulonglong v = s.mid(2).toULongLong(&ok, 16);
+        if (ok) return v;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+// "@" at a word start opens the list of what a message can bring; "@pseudocode:" (and the other function kinds) the
+// functions, filtered by what follows the colon; "@decr" adds the functions whose names match. The database is read
+// when the list opens (the cursor, the selection, the functions) and only filtered while the user types on.
 void Composer::updateMention() {
     if (!mention_) return;
     const QTextCursor c = edit_->textCursor();
     const QString before = c.block().text().left(c.positionInBlock());
-    static const QRegularExpression open(QStringLiteral(R"((?:^|[\s(\[{,;])@([\w-]*)$)"));
-    const QRegularExpressionMatch m = open.match(before);
-    if (!m.hasMatch() || !enabled_ || !mentionSource_ || c.hasSelection() || edit_->toPlainText().startsWith(QLatin1Char('/'))) {
+    static const QRegularExpression targetRe(
+        QStringLiteral(R"((?:^|[\s(\[{,;])@(function|pseudocode|disassembly|xrefs|finding|artifact):(\S*)$)"));
+    static const QRegularExpression openRe(QStringLiteral(R"((?:^|[\s(\[{,;])@([\w.$~-]*)$)"));
+    const bool off = !enabled_ || !mentionSource_ || c.hasSelection() || edit_->toPlainText().startsWith(QLatin1Char('/'));
+    QRegularExpressionMatch m = off ? QRegularExpressionMatch() : targetRe.match(before);
+    QString kind, query;
+    int at = -1;
+    if (m.hasMatch()) {
+        kind = m.captured(1);
+        query = m.captured(2);
+        at = c.block().position() + int(m.capturedStart(1)) - 1;
+    } else if (!off && (m = openRe.match(before)).hasMatch()) {
+        query = m.captured(1);
+        at = c.block().position() + int(m.capturedStart(1)) - 1;
+    }
+    if (at < 0) {
         if (mention_->isVisible()) mention_->dismiss();
         mentionAt_ = -1;
         return;
     }
-    const int at = c.block().position() + int(m.capturedStart(1)) - 1;  // the "@"
     if (at != mentionAt_ || !mention_->isVisible()) {
-        const MentionContext ctx = mentionSource_();
+        MentionContext ctx = mentionSource_();
         if (!ctx.database) return;
-        QList<PaletteEntry> entries;
-        const QString here = ctx.address ? hex(*ctx.address) : QString();
-        for (const rk::MentionKind& k : rk::mentionKinds()) {
-            if (k.key == QLatin1String("finding") || k.key == QLatin1String("artifact")) continue;
-            PaletteEntry e;
-            e.section = tr("Context");
-            e.glyph = QStringLiteral("@");
-            e.title = k.label;
-            e.search = k.key;
-            if (k.key == QLatin1String("selection")) {
-                e.enabled = bool(ctx.selection);
-                e.key = ctx.selection ? QStringLiteral("selection:%1-%2").arg(hex(ctx.selection->first), hex(ctx.selection->second)) : QString();
-                e.detail = ctx.selection ? e.key.mid(10) : tr("nothing is selected");
-            } else {
-                e.enabled = !here.isEmpty() && (!k.needsDecompiler || ctx.decompiler);
-                e.key = k.key + QLatin1Char(':') + here;
-                e.detail = here.isEmpty() ? tr("no cursor in this database")
-                           : !e.enabled  ? tr("no decompiler")
-                                         : (ctx.functionName.isEmpty() ? here : ctx.functionName + QStringLiteral("  ") + here);
-            }
-            entries << e;
-        }
-        for (const auto& [id, summary] : ctx.findings) {
-            PaletteEntry e;
-            e.section = tr("Findings");
-            e.glyph = QStringLiteral("\u25C6");
-            e.key = QStringLiteral("finding:") + id;
-            e.title = id;
-            e.detail = summary.simplified().left(90);
-            e.search = QStringLiteral("finding ") + summary;
-            entries << e;
-        }
-        for (const auto& [id, name] : ctx.artifacts) {
-            PaletteEntry e;
-            e.section = tr("Artifacts");
-            e.glyph = QStringLiteral("\u25A4");
-            e.key = QStringLiteral("artifact:") + id;
-            e.title = id;
-            e.detail = name;
-            e.search = QStringLiteral("artifact ") + name;
-            entries << e;
-        }
-        mention_->list()->setEntries(entries);
+        mentionNameCount_.clear();
+        for (const FunctionRef& f : std::as_const(ctx.functions)) ++mentionNameCount_[f.name];
+        mentionCtx_ = std::move(ctx);
         mentionAt_ = at;
     }
-    mention_->list()->setQuery(m.captured(1));
+    mention_->list()->setEntries(mentionEntries(kind, query));
+    // the "@" list ranks by fuzzy match; after "kind:" the entries are already the matches, best first
+    mention_->list()->setQuery(kind.isEmpty() ? query : QString());
+    mention_->list()->selectFirst();
     if (mention_->list()->visibleCount() == 0) {
         mention_->dismiss();
         return;
@@ -427,18 +408,168 @@ void Composer::updateMention() {
     edit_->setFocus();
 }
 
-// The "@query" becomes the token "@kind:target " (bound now: the message means what the user saw).
+// The entries for "@<query>" (kind empty) or "@<kind>:<query>". A disabled entry has no key.
+QList<PaletteEntry> Composer::mentionEntries(const QString& kind, const QString& query) const {
+    const MentionContext& ctx = mentionCtx_;
+    QList<PaletteEntry> out;
+    const QString here = ctx.address ? hex(*ctx.address) : QString();
+    // a function's target: its name when it reads back as one token and is the only one, else its address
+    auto targetOf = [this](const QString& name, uint64_t ea) {
+        return rk::isMentionName(name) && mentionNameCount_.value(name) == 1 ? name : hex(ea);
+    };
+    const QString hereTarget = ctx.address ? (ctx.functionName.isEmpty() ? here : targetOf(ctx.functionName, *ctx.address)) : QString();
+    // the functions whose names hold the query, those that start with it first
+    auto functionsMatching = [&](const QString& q, const QString& useKind, const QString& section, bool enabled) {
+        QList<const FunctionRef*> starts, holds;
+        for (const FunctionRef& f : ctx.functions) {
+            if (starts.size() >= kFunctionsListed) break;
+            if (q.isEmpty() || f.name.startsWith(q, Qt::CaseInsensitive)) starts << &f;
+            else if (holds.size() < kFunctionsListed && f.name.contains(q, Qt::CaseInsensitive)) holds << &f;
+        }
+        starts += holds;
+        const rk::MentionKind* k = nullptr;
+        for (const rk::MentionKind& mk : rk::mentionKinds())
+            if (mk.key == useKind) k = &mk;
+        for (const FunctionRef* f : starts.mid(0, kFunctionsListed)) {
+            PaletteEntry e;
+            e.section = section;
+            e.glyph = QStringLiteral("\u0192");
+            e.title = f->name;
+            e.search = f->name;
+            e.detail = hex(f->start);
+            e.hint = kind.isEmpty() && k ? k->label.toLower() : QString();
+            e.mono = true;
+            e.enabled = enabled;
+            e.key = enabled ? useKind + QLatin1Char(':') + targetOf(f->name, f->start) : QString();
+            out << e;
+        }
+    };
+
+    if (isFunctionKind(kind)) {
+        const bool enabled = kind != QLatin1String("pseudocode") || ctx.decompiler;
+        const QString section = enabled ? tr("Functions") : tr("Functions (no decompiler)");
+        if (query.isEmpty() && !hereTarget.isEmpty()) {
+            PaletteEntry e;
+            e.section = section;
+            e.glyph = QStringLiteral("@");
+            e.title = tr("Here");
+            e.detail = ctx.functionName.isEmpty() ? here : ctx.functionName + QStringLiteral("  ") + here;
+            e.enabled = enabled;
+            e.key = enabled ? kind + QLatin1Char(':') + hereTarget : QString();
+            out << e;
+        }
+        if (const std::optional<uint64_t> ea = typedAddress(query)) {
+            PaletteEntry e;
+            e.section = section;
+            e.glyph = QStringLiteral("@");
+            e.title = hex(*ea);
+            e.detail = tr("the function at this address");
+            e.mono = true;
+            e.enabled = enabled;
+            e.key = enabled ? kind + QLatin1Char(':') + hex(*ea) : QString();
+            out << e;
+        }
+        functionsMatching(query, kind, section, enabled);
+        return out;
+    }
+    if (kind == QLatin1String("finding") || kind == QLatin1String("artifact")) {
+        const bool findings = kind == QLatin1String("finding");
+        for (const auto& [id, text] : findings ? ctx.findings : ctx.artifacts) {
+            if (!query.isEmpty() && !id.contains(query, Qt::CaseInsensitive) && !text.contains(query, Qt::CaseInsensitive)) continue;
+            PaletteEntry e;
+            e.section = findings ? tr("Findings") : tr("Artifacts");
+            e.glyph = findings ? QStringLiteral("\u25C6") : QStringLiteral("\u25A4");
+            e.key = kind + QLatin1Char(':') + id;
+            e.title = id;
+            e.detail = text.simplified().left(90);
+            out << e;
+        }
+        return out;
+    }
+
+    // "@": what a message can bring. The function kinds go on to their functions; Here and Selection bind at once.
+    for (const rk::MentionKind& k : rk::mentionKinds()) {
+        if (k.key == QLatin1String("finding") || k.key == QLatin1String("artifact")) continue;
+        PaletteEntry e;
+        e.section = tr("Context");
+        e.glyph = QStringLiteral("@");
+        e.title = k.label;
+        e.search = k.key;
+        if (k.key == QLatin1String("selection")) {
+            e.enabled = bool(ctx.selection);
+            e.key = ctx.selection ? QStringLiteral("selection:%1-%2").arg(hex(ctx.selection->first), hex(ctx.selection->second)) : QString();
+            e.detail = ctx.selection ? e.key.mid(10) : tr("nothing is selected");
+        } else if (k.key == QLatin1String("here")) {
+            e.enabled = !hereTarget.isEmpty();
+            e.key = e.enabled ? QStringLiteral("here:") + hereTarget : QString();
+            e.detail = here.isEmpty() ? tr("no cursor in this database")
+                                      : (ctx.functionName.isEmpty() ? here : ctx.functionName + QStringLiteral("  ") + here);
+        } else {
+            e.enabled = (!ctx.functions.isEmpty() || !here.isEmpty()) && (!k.needsDecompiler || ctx.decompiler);
+            e.key = e.enabled ? QStringLiteral("open:") + k.key : QString();
+            e.detail = !e.enabled && k.needsDecompiler && !ctx.decompiler ? tr("no decompiler") : k.detail + QStringLiteral(" \u2026");
+            e.hint = QStringLiteral("@%1:").arg(k.key);
+        }
+        out << e;
+    }
+    // "@decr": the functions by name (and "@0x401a30" by address), brought as pseudocode, or disassembly without a
+    // decompiler
+    if (!query.isEmpty()) {
+        const QString useKind = ctx.decompiler ? QStringLiteral("pseudocode") : QStringLiteral("disassembly");
+        if (const std::optional<uint64_t> ea = typedAddress(query)) {
+            PaletteEntry e;
+            e.section = tr("Functions");
+            e.glyph = QStringLiteral("@");
+            e.title = hex(*ea);
+            e.search = query;
+            e.detail = tr("the function at this address");
+            e.mono = true;
+            e.key = useKind + QLatin1Char(':') + hex(*ea);
+            out << e;
+        }
+        functionsMatching(query, useKind, tr("Functions"), true);
+    }
+    for (const auto& [id, summary] : ctx.findings) {
+        PaletteEntry e;
+        e.section = tr("Findings");
+        e.glyph = QStringLiteral("\u25C6");
+        e.key = QStringLiteral("finding:") + id;
+        e.title = id;
+        e.detail = summary.simplified().left(90);
+        e.search = QStringLiteral("finding ") + summary;
+        out << e;
+    }
+    for (const auto& [id, name] : ctx.artifacts) {
+        PaletteEntry e;
+        e.section = tr("Artifacts");
+        e.glyph = QStringLiteral("\u25A4");
+        e.key = QStringLiteral("artifact:") + id;
+        e.title = id;
+        e.detail = name;
+        e.search = QStringLiteral("artifact ") + name;
+        out << e;
+    }
+    return out;
+}
+
+// "open:<kind>" turns "@query" into "@kind:" and the list into that kind's functions; any other key replaces
+// "@query" with the token "@kind:target " (bound now: the message means what the user saw).
 void Composer::acceptMention(const QString& key) {
     const int at = mentionAt_;
-    mention_->dismiss();
-    if (key.isEmpty()) return;  // a greyed entry
+    if (key.isEmpty()) return;  // a greyed entry: the list stays
     QTextCursor c = edit_->textCursor();
     const QTextDocument* doc = edit_->document();
     // the "@" must still be where it was, before the cursor, in the same block
-    if (at < 0 || at >= c.position() || doc->characterAt(at) != QLatin1Char('@') || doc->findBlock(at) != c.block()) return;
+    if (at < 0 || at >= c.position() || doc->characterAt(at) != QLatin1Char('@') || doc->findBlock(at) != c.block()) {
+        mention_->dismiss();
+        return;
+    }
+    const bool open = key.startsWith(QLatin1String("open:"));
+    if (!open) mention_->dismiss();
     c.setPosition(at);
     c.setPosition(edit_->textCursor().position(), QTextCursor::KeepAnchor);
-    c.insertText(QLatin1Char('@') + key + QLatin1Char(' '));
+    // the edit's textChanged shows the kind's functions (the list stays open: the "@" is the same)
+    c.insertText(open ? QLatin1Char('@') + key.mid(5) + QLatin1Char(':') : QLatin1Char('@') + key + QLatin1Char(' '));
     edit_->setTextCursor(c);
     edit_->setFocus();
 }

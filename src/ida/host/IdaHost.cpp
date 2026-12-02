@@ -103,6 +103,17 @@ QString IdaHost::currentFunctionLabel() const {
     });
 }
 
+QList<FunctionRef> IdaHost::functions() {
+    return mainOr(*this, MainAccess::Read, QList<FunctionRef>(), [] {
+        QList<FunctionRef> out;
+        const size_t qty = get_func_qty();
+        out.reserve(qsizetype(qty));
+        for (size_t i = 0; i < qty; ++i)
+            if (func_t* pfn = getn_func(i)) out.append(FunctionRef{uint64_t(pfn->start_ea), nameAt(pfn->start_ea)});
+        return out;
+    });
+}
+
 std::optional<std::pair<uint64_t, uint64_t>> IdaHost::currentSelection() const {
     using Range = std::optional<std::pair<uint64_t, uint64_t>>;
     auto* self = const_cast<IdaHost*>(this);

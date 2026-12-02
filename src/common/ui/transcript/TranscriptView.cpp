@@ -1090,7 +1090,9 @@ private:
             QString facts;
             const int reached = it.payload.value(QLatin1String("reached")).toInt(-1);
             if (out && !room.isEmpty() && reached >= 0)
-                facts = reached ? QObject::tr("reached %n database(s)", nullptr, reached) : QObject::tr("no database reached");
+                facts = reached == 1 ? QObject::tr("reached 1 database")
+                        : reached    ? QObject::tr("reached %1 databases").arg(reached)
+                                     : QObject::tr("no database reached");
             if (!room.isEmpty()) facts += (facts.isEmpty() ? QString() : QStringLiteral("  \u00b7  ")) + QObject::tr("open room");
             p->setFont(t.uiSmall);
             p->setPen(t.fg3);

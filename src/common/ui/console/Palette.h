@@ -46,6 +46,7 @@ public:
     int visibleCount() const;  // entries shown (headings not counted)
 
     void moveSelection(int delta);  // skips headings and disabled entries
+    void selectFirst();             // the first entry that can be chosen
     QString currentKey() const;
     bool activateCurrent();         // emits activated; false when nothing is selected
     // Rows that fit before the list scrolls.
@@ -62,7 +63,6 @@ protected:
     QSize sizeHint() const override;
 
 private:
-    void selectFirst();
     PaletteModel* model_ = nullptr;
     int maxRows_ = 10;
 };

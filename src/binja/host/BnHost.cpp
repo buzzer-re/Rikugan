@@ -87,6 +87,13 @@ QString BnHost::currentFunctionLabel() const {
     return func ? functionName(func) : QString();
 }
 
+QList<FunctionRef> BnHost::functions() {
+    // the core is thread-safe: any thread
+    QList<FunctionRef> out;
+    for (const Ref<Function>& f : sortedFunctions(view_)) out.append(FunctionRef{f->GetStart(), functionName(f)});
+    return out;
+}
+
 std::optional<std::pair<uint64_t, uint64_t>> BnHost::currentSelection() const {
     using Range = std::optional<std::pair<uint64_t, uint64_t>>;
     auto* self = const_cast<BnHost*>(this);

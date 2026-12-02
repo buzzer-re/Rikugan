@@ -12,6 +12,7 @@
 #include <utility>
 
 #include <QByteArray>
+#include <QList>
 #include <QString>
 
 #include "common/tools/Tool.h"
@@ -26,6 +27,12 @@ struct PythonResult {
     bool ok = false;
     QString output;  // stdout + stderr of the script
     QString error;   // traceback or why it could not run
+};
+
+// A function of the database: where it starts and its name as the host shows it.
+struct FunctionRef {
+    uint64_t start = 0;
+    QString name;
 };
 
 // The shared state of one job posted to the main thread. The host posts [job]{ job->runOnMain(); } with its
@@ -60,6 +67,9 @@ public:
     // The range selected in the host's view of this database, [start, end); none when nothing is selected. Reads it
     // on the main thread (any caller).
     virtual std::optional<std::pair<uint64_t, uint64_t>> currentSelection() const { return std::nullopt; }
+    // Every function of the database, by start address (the composer's "@" completion, mentions by name). Any thread;
+    // the hosts read it on their main thread where they must.
+    virtual QList<FunctionRef> functions() { return {}; }
     virtual void navigate(uint64_t ea) = 0;
     // Runs `fn` on the host's main thread and waits; returns false (without running it, or abandoning the wait)
     // when Rikugan is shutting down. Never call while holding a lock the main thread may need.

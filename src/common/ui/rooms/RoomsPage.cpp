@@ -408,7 +408,7 @@ void RoomsPage::showRoom(const RoomInfo* info, bool rebuild) {
         for (const QString& m : info->members) who << m;
     roomMembers_->setText(id.isEmpty() ? QString()
                           : who.isEmpty() ? tr("Only you so far. Your post reaches every other open database.")
-                                          : tr("%n database(s): %1", nullptr, int(who.size())).arg(who.join(QStringLiteral(", "))));
+                                          : tr("Members: %1").arg(who.join(QStringLiteral(", "))));
     const QList<RoomMessage> msgs = id.isEmpty() ? QList<RoomMessage>() : RoomStore::instance().messages(id, kShown);
     // append when the room only grew; otherwise draw it again
     bool grows = !rebuild && id == shownRoom_ && msgs.size() >= shownMessages_.size();

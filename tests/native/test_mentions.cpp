@@ -115,6 +115,37 @@ private Q_SLOTS:
         QVERIFY(block.contains(QLatin1String("Function check_key at 0x401000")));
     }
 
+    // A function's name stands for its address: looked up when the message goes out; a trailing period is not part
+    // of the name, and a name nothing has says so.
+    void namesAreResolvedWhenTheMessageGoesOut() {
+        const QList<rk::Mention> m = rk::findMentions(QStringLiteral("look at @xrefs:sub_402000. and @pseudocode:ns::run"));
+        QCOMPARE(m.size(), 2);
+        QCOMPARE(m[0].target, QStringLiteral("sub_402000"));
+        QCOMPARE(m[1].target, QStringLiteral("ns::run"));
+        const QString block = expand(QStringLiteral("@function:sub_402000 @function:SUB_402000 @function:nowhere"));
+        QVERIFY2(block.contains(QLatin1String("Function check_key at 0x402000")), qPrintable(block));
+        QCOMPARE(block.count(QLatin1String("Function check_key at 0x402000")), 2);  // a unique name matches ignoring case
+        QVERIFY2(block.contains(QLatin1String("(unavailable: no function named nowhere)")), qPrintable(block));
+        // two names that differ only in case: the exact one, never a guess
+        {
+            std::lock_guard<std::mutex> g(host->mu);
+            host->names.insert(0x403000, QStringLiteral("Dup"));
+            host->names.insert(0x404000, QStringLiteral("dup"));
+        }
+        QVERIFY(expand(QStringLiteral("@function:dup")).contains(QLatin1String("Function check_key at 0x404000")));
+        QVERIFY(expand(QStringLiteral("@function:DUP")).contains(QLatin1String("(unavailable: no function named DUP)")));
+        {
+            std::lock_guard<std::mutex> g(host->mu);
+            host->names.remove(0x403000);
+            host->names.remove(0x404000);
+        }
+        QVERIFY(rk::isMentionName(QStringLiteral("decrypt_config")));
+        QVERIFY(rk::isMentionName(QStringLiteral("ns::run")));
+        QVERIFY(!rk::isMentionName(QStringLiteral("operator<")));
+        QVERIFY(!rk::isMentionName(QStringLiteral("0x401000")));
+        QVERIFY(!rk::isMentionName(QStringLiteral("?f@@YAXXZ")));
+    }
+
     void whatTheChatCannotRunStaysOut() {
         host->decompiler = false;
         QVERIFY(expand(QStringLiteral("@pseudocode:0x401000")).contains(QLatin1String("(unavailable: no decompiler)")));
