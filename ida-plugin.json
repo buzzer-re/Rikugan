@@ -3,7 +3,7 @@
   "plugin": {
     "name": "Rikugan",
     "entryPoint": "rikugan",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "description": "Agentic LLM reverse-engineering companion embedded directly in IDA Pro. A native plugin whose agent is libomc (oh-my-c): every provider and login omc supports, 60+ native analysis tools, plan/explore/modify/research modes, subagents, bulk renaming, skills and MCP.",
     "license": "MIT",
     "categories": [

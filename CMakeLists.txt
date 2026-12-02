@@ -9,7 +9,7 @@ cmake_minimum_required(VERSION 3.25)
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type of single-config generators")
 endif()
-project(rikugan VERSION 2.0.0 LANGUAGES C CXX)
+project(rikugan VERSION 2.1.0 LANGUAGES C CXX)
 
 set(RIKUGAN_HOST "none" CACHE STRING "Host to build for: binja | ida | none")
 set_property(CACHE RIKUGAN_HOST PROPERTY STRINGS binja ida none)
