@@ -58,12 +58,21 @@ class ChatUiBridge : public ChatUi {
 public:
     explicit ChatUiBridge(std::shared_ptr<EventQueue> q) : q_(std::move(q)) {}
 
+    // A subagent's card shows in its own chat too (its transcript in SubagentRegistry), answered through this chat:
+    // the end of the card (answered, cancelled) reaches both copies.
     ApprovalChoice askApproval(const ApprovalRequest& req, const std::shared_ptr<CancelToken>& token) override {
         const int id = open();
-        q_->push(dump(QJsonObject{{"type", "rikugan_approval"}, {"requestId", id}, {"request", approvalJson(req)}}));
+        const std::string card = dump(QJsonObject{{"type", "rikugan_approval"}, {"requestId", id}, {"request", approvalJson(req)}});
+        q_->push(card);
+        if (!req.subagentId.isEmpty()) SubagentRegistry::instance().appendFrame(req.subagentId, card);
         const Answer a = wait(id, token);
-        if (a.cancelled) return ApprovalChoice::Deny;
-        return a.choice;
+        const std::string end = dump(a.cancelled ? QJsonObject{{"type", "rikugan_card_cancelled"}, {"requestId", id}}
+                                                 : QJsonObject{{"type", "rikugan_card_resolved"},
+                                                               {"requestId", id},
+                                                               {"choice", approvalChoiceName(a.choice)}});
+        if (!a.cancelled) q_->push(end);  // the chat's copy, when the subagent's chat answered (wait() sends a cancel)
+        if (!req.subagentId.isEmpty()) SubagentRegistry::instance().appendFrame(req.subagentId, end);
+        return a.cancelled ? ApprovalChoice::Deny : a.choice;
     }
 
     UserAnswer askUser(const QString& question, const QStringList& options,
@@ -636,6 +645,9 @@ void ChatSession::drain() {
                                      f.value(QStringLiteral("payload")).toObject());
         } else if (type == QLatin1String("rikugan_card_cancelled")) {
             Q_EMIT cardCancelled(f.value(QStringLiteral("requestId")).toInt());
+        } else if (type == QLatin1String("rikugan_card_resolved")) {
+            Q_EMIT approvalResolved(f.value(QStringLiteral("requestId")).toInt(),
+                                    approvalChoiceFromName(f.value(QStringLiteral("choice")).toString()));
         } else if (type == QLatin1String("rikugan_fork_done")) {
             if (forkDone_) {
                 auto cb = std::move(forkDone_);
@@ -667,7 +679,10 @@ void ChatSession::drain() {
                 setBusy(false);
                 startNext();
             }
-            if (type == QLatin1String("turn_end") && session_) {
+            // the context it uses now: after each turn, and as soon as a compaction ends (before the next turn)
+            if ((type == QLatin1String("turn_end") || type == QLatin1String("auto_compaction_end") ||
+                 type == QLatin1String("manual_compaction_end")) &&
+                session_) {
                 std::weak_ptr<EventQueue> wq = events_;
                 session_->refreshStateAsync([wq](const QJsonObject& st) {
                     if (auto q = wq.lock()) q->push(dump(QJsonObject{{"type", "rikugan_state"}, {"state", st}}));

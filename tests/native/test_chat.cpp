@@ -1,4 +1,7 @@
 // Chat core against the mock model: host tools end to end, exclusivity, cancellation, undo, artifacts.
+#include <atomic>
+#include <memory>
+
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -10,6 +13,7 @@
 #include "common/agent/DbContext.h"
 #include "common/agent/Subagents.h"
 #include "common/config/RikuganConfig.h"
+#include "common/omc/AgentHome.h"
 #include "common/omc/OmcSession.h"
 #include "common/tools/MutationLog.h"
 #include "common/tools/ToolDispatcher.h"
@@ -83,6 +87,44 @@ private Q_SLOTS:
         QVERIFY(!chat->busy());
     }
 
+    // an automatic compaction (the context passed its threshold) shows the smaller context use as soon as it ends,
+    // not at the next turn
+    void autoCompactionUpdatesTheContextAtOnce() {
+        const rk::RikuganConfig original = rk::RikuganConfig::instance();
+        rk::RikuganConfig& cfg = rk::RikuganConfig::instance();
+        auto apply = [] {
+            auto done = std::make_shared<std::atomic<bool>>(false);
+            rk::AgentHome::applyProviderSettings([done] { *done = true; });
+            return rktest::waitFor([&] { return done->load(); }, 30000);
+        };
+        const auto restore = qScopeGuard([&] {
+            cfg = original;
+            apply();
+        });
+        rk::CustomEndpoint tiny{"tiny", QStringLiteral("http://127.0.0.1:%1/v1").arg(rktest::env().port), "openai-completions",
+                                "MOCK_KEY", {"mock-1"}};
+        tiny.contextWindow = 30000;  // omc keeps 16384 in reserve: past ~13600 tokens it compacts
+        cfg.customEndpoints << tiny;
+        cfg.model = QStringLiteral("tiny/mock-1");
+        QVERIFY(apply());
+        auto chat = newChat();
+        bool compacted = false;
+        // the first compaction: a state after it ends, before the turn that follows it ends
+        bool turnEnded = false, stateFirst = false;
+        QObject::connect(chat.get(), &rk::ChatSession::frame, [&](const QJsonObject& fr) {
+            const QString type = fr.value("type").toString();
+            if (type == QLatin1String("auto_compaction_end") && !fr.value("aborted").toBool()) compacted = true;
+            if (type == QLatin1String("turn_end") && compacted && !stateFirst) turnEnded = true;
+        });
+        QObject::connect(chat.get(), &rk::ChatSession::stateChanged, [&](const QJsonObject&) {
+            if (compacted && !turnEnded) stateFirst = true;
+        });
+        const QString filler = QStringLiteral("say:noted\n\n") + QString(40000, QLatin1Char('x'));
+        for (int i = 0; i < 4 && !compacted; ++i) QVERIFY(run(*chat, filler).done);
+        QVERIFY(compacted);
+        QVERIFY2(stateFirst, "the context use was refreshed only when the next turn ended");
+    }
+
     // a command that runs a job of its own waits for the running turn, then runs from the queue
     void commandTypedWhileBusyWaitsItsTurn() {
         auto chat = newChat();
@@ -132,6 +174,36 @@ private Q_SLOTS:
         t2.join();
         QCOMPARE(out.status, QStringLiteral("completed"));
         ctx.steerPending = 0;
+    }
+
+    // a subagent's transcript carries its own state (its model, effort and context use, for its chat's footer): at
+    // open and after each turn
+    void subagentTranscriptCarriesItsState() {
+        auto chat = newChat();
+        rk::SubagentSpec spec;
+        spec.task = "say:mapped";
+        rk::SubagentOutcome out;
+        std::atomic<bool> done{false};
+        std::thread t([&] {
+            out = rk::runSubagent(*chat->context(), spec, std::make_shared<rk::CancelToken>());
+            done = true;
+        });
+        QVERIFY(rktest::waitFor([&] { return done.load(); }, 30000));
+        t.join();
+        QCOMPARE(out.status, QStringLiteral("completed"));
+        // the state after the turn is read off the worker: it may land just after the run returns
+        auto states = [&] {
+            QList<QJsonObject> found;
+            for (const std::string& j : rk::SubagentRegistry::instance().frames(out.id)) {
+                const QJsonObject f = QJsonDocument::fromJson(QByteArray::fromStdString(j)).object();
+                if (f.value("type").toString() == QLatin1String("rikugan_state")) found << f.value("state").toObject();
+            }
+            return found;
+        };
+        QVERIFY(rktest::waitFor([&] { return states().size() >= 2; }, 10000));
+        const QJsonObject first = states().first(), last = states().last();
+        QCOMPARE(first.value("model").toObject().value("id").toString(), QStringLiteral("mock-1"));
+        QVERIFY2(last.value("contextUsage").toObject().value("tokens").toDouble() > 0, QJsonDocument(last).toJson().constData());
     }
 
     // a job's next turn (a mode's next step) does not start on a session that is closing

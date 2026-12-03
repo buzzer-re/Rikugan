@@ -181,6 +181,8 @@ struct PanelCore::Impl {
         TranscriptModel* m = chats().value(current).model;
         return m ? m : emptyModel;
     }
+    // What the transcript shows: a subagent's run while its chat is open, else the current chat.
+    TranscriptModel* shownModel() const { return !agentId.isEmpty() && agentModel ? agentModel : model(); }
     static QString label(const ChatEntry& e) { return e.title.isEmpty() ? QStringLiteral("Untitled") : e.title; }
 
     QString binaryName() const {
@@ -190,9 +192,12 @@ struct PanelCore::Impl {
     }
 
     QString modelKey() const {
+        if (!agentId.isEmpty() && agentModel && !agentModel->activity().model.isEmpty()) return agentModel->activity().model;
         const QString m = modelOf(chats().value(current).state);
         return m.isEmpty() ? RikuganConfig::instance().model : m;
     }
+    // The current database's scratch directory (its host's own skills), empty with none open.
+    QString scratch() const { return db ? db->scratchDir() : QString(); }
 
     // ---- chrome for the current chat ----
     void syncChrome() {
@@ -215,8 +220,10 @@ struct PanelCore::Impl {
         syncActivity();
     }
 
+    // The footer (model, effort, context use, mode) of what the transcript shows: a subagent's own while its chat is open.
     void syncActivity() {
-        const ChatActivity& a = model()->activity();
+        const ChatActivity& a = shownModel()->activity();
+        const bool agent = !agentId.isEmpty();
         strip->setActivity(a);
         status->setActivity(a);
         status->setModelFallback(RikuganConfig::instance().model);
@@ -227,7 +234,9 @@ struct PanelCore::Impl {
         QString thinking = a.thinking.isEmpty() ? RikuganConfig::instance().thinking : a.thinking;
         QString text = key.isEmpty() ? QObject::tr("Choose a model") : picker->displayName(key);
         if (!thinking.isEmpty() && thinking != QLatin1String("off")) text += QStringLiteral(" \u00b7 ") + thinking;
-        composer->setModelLabel(text, key.isEmpty() ? QObject::tr("Choose a model (Ctrl+M)") : key + QObject::tr(" (Ctrl+M)"));
+        composer->setModelLabel(text, agent          ? QObject::tr("The subagent's model: %1").arg(key)
+                                      : key.isEmpty() ? QObject::tr("Choose a model (Ctrl+M)")
+                                                      : key + QObject::tr(" (Ctrl+M)"));
     }
 
     // ---- welcome ----
@@ -237,7 +246,7 @@ struct PanelCore::Impl {
             return;
         }
         QStringList slugs;
-        for (const SkillInfo& s : listSkills()) slugs << s.slug;
+        for (const SkillInfo& s : listSkills(db->scratchDir())) slugs << s.slug;
         welcome->setBinarySummary(binary);
         welcome->setSuggestions(buildSuggestions(slugs, address));
     }
@@ -715,6 +724,7 @@ struct PanelCore::Impl {
     }
 
     void openModelPicker() {
+        if (!agentId.isEmpty()) return;  // the footer shows the subagent's model: a choice there would change the chat's
         closePopups();
         QStringList levels;
         for (const QJsonValue& v : chats().value(current).state.value(QLatin1String("thinkingLevels")).toArray()) levels << v.toString();
@@ -747,6 +757,10 @@ struct PanelCore::Impl {
         QSet<QString> hostTools;
         for (const QString& n : db->registry.names()) hostTools.insert(n);
         agentModel->setHostTools(hostTools);
+        agentModel->setAnsweringChat(chats().value(info->chatId).session);  // its cards (scripts) answer through the chat
+        QObject::connect(agentModel, &TranscriptModel::activityChanged, q, [this, m = agentModel] {
+            if (agentModel == m) syncActivity();
+        });
         auto feed = std::make_shared<AgentFeed>();
         agentFeed = feed;
         QPointer<PanelCore> self(q);
@@ -827,6 +841,7 @@ struct PanelCore::Impl {
         if (!parent.isEmpty()) facts << QObject::tr("subagent of “%1”").arg(parent.toHtmlEscaped());
         agentInfo->setText(facts.join(QStringLiteral(" · ")));
         agentStop->setVisible(live);
+        syncActivity();
     }
 
     // ---- palettes ----
@@ -909,7 +924,7 @@ struct PanelCore::Impl {
         if (irc::enabled()) action(QStringLiteral("rooms"), QStringLiteral("#"), QObject::tr("Rooms"));
         action(QStringLiteral("settings"), QStringLiteral("\u2638"), QObject::tr("Settings"));
         action(QStringLiteral("update"), QStringLiteral("\u21BB"), QObject::tr("Check for updates"));
-        for (const CommandInfo& ci : CommandRouter::catalog()) {
+        for (const CommandInfo& ci : CommandRouter::catalog(scratch())) {
             PaletteEntry e;
             e.key = QStringLiteral("c:") + ci.name;
             e.section = ci.group == QLatin1String("rikugan") ? QObject::tr("Reverse engineering")
@@ -930,7 +945,7 @@ struct PanelCore::Impl {
         palette->dismiss();
         if (key.startsWith(QLatin1String("c:"))) {
             const QString name = key.mid(2);
-            for (const CommandInfo& ci : CommandRouter::catalog())
+            for (const CommandInfo& ci : CommandRouter::catalog(scratch()))
                 if (ci.name == name && ci.argHint.startsWith(QLatin1Char('<'))) {
                     composer->setText(QStringLiteral("/%1 ").arg(name));
                     return;
@@ -1053,7 +1068,7 @@ void PanelCore::Impl::build() {
 
     composer = new Composer(q);
     composer->setPopupArea(q);
-    composer->setCommands(CommandRouter::catalog());
+    composer->setCommands(CommandRouter::catalog(scratch()));
     layout->addWidget(composer);
     status = new StatusLine(q);
     layout->addWidget(status);
@@ -1281,7 +1296,7 @@ void PanelCore::setDatabase(std::shared_ptr<DbContext> db) {
     d->artifacts->setDatabase(d->db);
     d->header->setPageButtonsShown(bool(d->db), irc::enabled());
     if (!d->db && d->pages->currentIndex() >= kFindingsPage) d->leavePage();
-    d->composer->setCommands(CommandRouter::catalog());
+    d->composer->setCommands(CommandRouter::catalog(d->scratch()));
     d->loadBinarySummary();
     if (d->db) d->picker->refresh();  // friendly model names for the pill
     d->restoreChats();
@@ -1333,7 +1348,7 @@ void PanelCore::openSettings() {
     SettingsDialog dlg(this);
     QObject::connect(&dlg, &SettingsDialog::settingsChanged, this, [this] {
         ChatHub::instance().settingsChanged();
-        d->composer->setCommands(CommandRouter::catalog());
+        d->composer->setCommands(CommandRouter::catalog(d->scratch()));
         d->refreshWelcome();
         d->picker->refresh();
         d->syncActivity();

@@ -1,6 +1,7 @@
 // The panel against the mock model (offscreen): a prompt's answer on screen, an approval card and a permission card
 // answered with their buttons, the transcript of a reopened chat, and a recent chat opened with no database open.
 #include <atomic>
+#include <thread>
 
 #include <QCheckBox>
 #include <QClipboard>
@@ -13,13 +14,17 @@
 #include <QLabel>
 #include <QLayout>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QListWidget>
 #include <QTextBrowser>
+#include <QTextCursor>
+#include <QAbstractButton>
 #include <QtTest>
 
 #include "FakeHost.h"
+#include "ScriptedMock.h"
 #include "TestEnv.h"
 #include "common/agent/ChatSession.h"
 #include "common/agent/Databases.h"
@@ -43,6 +48,7 @@
 #include "common/omc/ServiceSession.h"
 #include "common/ui/console/ActivityStrip.h"
 #include "common/ui/console/Composer.h"
+#include "common/ui/console/StatusLine.h"
 #include "common/ui/console/GetStarted.h"
 #include "common/ui/console/ModelPicker.h"
 #include "common/ui/transcript/TranscriptModel.h"
@@ -213,6 +219,72 @@ private Q_SLOTS:
             if (m->at(i).kind == ItemKind::Tool && m->at(i).toolName == "run_test_script")
                 done = m->at(i).status == ToolStatus::Done && m->at(i).result.contains("ran print(1)");
         QVERIFY(done);
+    }
+
+    // A subagent's script: its approval card shows in the chat that started it and in the subagent's own chat, either
+    // one answers it, and the subagent's chat shows the script and what it printed.
+    void subagentScriptShowsInItsChat() {
+        rktest::ScriptedMock mock;
+        QVERIFY(mock.start(dir.path()));
+        rk::PanelCore panel;
+        panel.resize(900, 700);
+        panel.show();
+        panel.setDatabase(db);
+        clickTool(&panel, "New chat");
+        rk::ChatSession* chat = shown(&panel)->chat();
+        QVERIFY(chat);
+        scriptRuns = 0;
+        rk::SubagentSpec spec;
+        spec.name = "Scripter";
+        spec.model = QString::fromLatin1(rktest::ScriptedMock::kModel);
+        spec.task = R"x(calls:[["run_test_script",{"code":"print(42)"}]])x";
+        rk::SubagentOutcome out;
+        std::atomic<bool> done{false};
+        std::thread t([&] {
+            out = rk::runSubagent(*chat->context(), spec, std::make_shared<rk::CancelToken>());
+            done = true;
+        });
+        const auto join = qScopeGuard([&] {
+            if (!done)
+                for (const rk::SubagentInfo& i : rk::SubagentRegistry::instance().all())
+                    if (i.name == QLatin1String("Scripter")) rk::SubagentRegistry::instance().cancel(i.id);
+            t.join();
+        });
+        QVERIFY(rktest::waitFor([&] { return pendingCard(&panel, ItemKind::Approval) != nullptr; }, 30000));
+        QString agentId;
+        for (const rk::SubagentInfo& i : rk::SubagentRegistry::instance().all())
+            if (i.name == QLatin1String("Scripter") && i.status == rk::SubagentStatus::Running) agentId = i.id;
+        QVERIFY(!agentId.isEmpty());
+
+        // the subagent's chat has the same card, with the script
+        Q_EMIT panel.findChild<AgentsPanel*>()->openChatRequested(agentId);
+        TranscriptCard* card = nullptr;
+        QVERIFY(rktest::waitFor([&] { return (card = pendingCard(&panel, ItemKind::Approval)) != nullptr; }, 5000));
+        QVERIFY(shown(&panel)->chat() == nullptr);  // the subagent's transcript, not the chat's
+        QCOMPARE(scriptRuns.load(), 0);
+        QPushButton* allow = buttonOf(card, "Allow");
+        QVERIFY(allow);
+        allow->click();  // answered there
+        QVERIFY(rktest::waitFor([&] { return done.load(); }, 30000));
+        QCOMPARE(out.status, QStringLiteral("completed"));
+        QCOMPARE(scriptRuns.load(), 1);
+        // its row shows the script and its output
+        TranscriptModel* m = shown(&panel);
+        const TranscriptItem* row = nullptr;
+        QVERIFY(rktest::waitFor([&] {
+            for (int i = 0; i < m->rowCount(); ++i)
+                if (m->at(i).kind == ItemKind::Tool && m->at(i).toolName == "run_test_script" && m->at(i).status == ToolStatus::Done)
+                    row = &m->at(i);
+            return row != nullptr;
+        }, 5000));
+        QVERIFY2(row->result.contains("ran print(42)"), qPrintable(row->result));
+        QCOMPARE(row->code, QStringLiteral("print(42)"));
+        // the chat's copy of the card is answered too
+        for (QPushButton* b : panel.findChildren<QPushButton*>())
+            if (b->text().contains("Back to chat")) b->click();
+        QVERIFY(rktest::waitFor([&] { return shown(&panel) && shown(&panel)->chat() == chat; }, 5000));
+        QVERIFY(!pendingCard(&panel, ItemKind::Approval));
+        rk::SubagentRegistry::instance().removeFinished();
     }
 
     void permissionCardAllowsForTheChat() {
@@ -549,9 +621,11 @@ private Q_SLOTS:
     }
 
     // a subagent's conversation opens like a chat (its run so far, then live), the switcher lists it under its chat,
-    // and Back returns to that chat
+    // the footer shows the subagent's own model, effort and context use (not the chat's), and Back returns to that chat
     void subagentOpensLikeAChat() {
         rk::PanelCore panel;
+        // the panel's own model list refreshes (built, database set): each one re-syncs the footer when it comes back
+        QSignalSpy pickerRefreshed(panel.findChild<rk::ui::ModelPicker*>(), &rk::ui::ModelPicker::refreshed);
         panel.resize(900, 700);
         panel.show();
         panel.setDatabase(db);
@@ -567,11 +641,32 @@ private Q_SLOTS:
         auto frame = [&](const QJsonObject& f) { reg.appendFrame(id, QJsonDocument(f).toJson(QJsonDocument::Compact).toStdString()); };
         frame({{"type", "message_start"}, {"message", QJsonObject{{"role", "assistant"}}}});
         frame({{"type", "message_update"}, {"assistantMessageEvent", QJsonObject{{"type", "text_delta"}, {"delta", "found main"}, {"contentIndex", 0}}}});
+        auto state = [&](const char* thinking, int tokens) {
+            frame({{"type", "rikugan_state"},
+                   {"state", QJsonObject{{"model", QJsonObject{{"provider", "modemock"}, {"id", "m1"}}},
+                                         {"thinkingLevel", thinking},
+                                         {"contextUsage", QJsonObject{{"tokens", tokens}, {"contextWindow", 100000}, {"percent", tokens / 1000}}}}}});
+        };
+        state("high", 12000);
+        auto* statusLine = panel.findChild<rk::ui::StatusLine*>();
+        auto* modelButton = qobject_cast<QAbstractButton*>(panel.findChild<rk::ui::Composer*>()->modelButton());
+        QVERIFY(statusLine && modelButton);
+        QVERIFY(statusLine->activity().model != QLatin1String("modemock/m1"));  // the chat's own until the agent shows
 
         Q_EMIT panel.findChild<AgentsPanel*>()->openChatRequested(id);
         QTRY_VERIFY_WITH_TIMEOUT(texts(&panel, ItemKind::Text).join(' ').contains("found main"), 2000);
         frame({{"type", "message_update"}, {"assistantMessageEvent", QJsonObject{{"type", "text_delta"}, {"delta", " and its callers"}, {"contentIndex", 0}}}});
         QTRY_VERIFY_WITH_TIMEOUT(texts(&panel, ItemKind::Text).join(' ').contains("found main and its callers"), 2000);
+        QCOMPARE(statusLine->activity().model, QStringLiteral("modemock/m1"));
+        QCOMPARE(statusLine->activity().thinking, QStringLiteral("high"));
+        QCOMPARE(statusLine->activity().contextTokens, qint64(12000));
+        QCOMPARE(statusLine->activity().contextPercent, 12);
+        QVERIFY2(modelButton->text().contains("high") && modelButton->toolTip().contains("modemock/m1"), qPrintable(modelButton->text()));
+        QTRY_VERIFY_WITH_TIMEOUT(pickerRefreshed.count() >= 2, 20000);  // only the agent's own state moves the footer now
+        state("low", 40000);  // its next turn, live
+        QTRY_COMPARE_WITH_TIMEOUT(statusLine->activity().contextPercent, 40, 2000);
+        QCOMPARE(statusLine->activity().thinking, QStringLiteral("low"));
+        QVERIFY(modelButton->text().contains("low"));
 
         clickTool(&panel, "Switch chat");
         bool listed = false;
@@ -586,6 +681,8 @@ private Q_SLOTS:
         QVERIFY(back);
         back->click();
         QCOMPARE(shown(&panel)->chat()->chatId(), parent);
+        QVERIFY(statusLine->activity().model != QLatin1String("modemock/m1"));  // the chat's footer again
+        QVERIFY(!modelButton->toolTip().contains("subagent"));
         reg.update(id, [](rk::SubagentInfo& i) { i.status = rk::SubagentStatus::Completed; });
         reg.removeFinished();
     }
@@ -659,6 +756,66 @@ private Q_SLOTS:
         clickHeader();
         QVERIFY(!m.at(row).expanded);
         QVERIFY(rktest::waitFor([&] { return v.visualRect(idx).height() == closedH; }, 2000));
+    }
+
+    // Text can be selected while the answer still streams: the selection stays as text arrives (the overlay takes
+    // the new text once the mouse is up), and the view holds still under it, following again once it closes.
+    void selectionSurvivesStreaming() {
+        rk::ui::TranscriptModel m;
+        auto delta = [&](const QString& d) {
+            m.applyFrame(QJsonObject{{"type", "message_update"},
+                                     {"assistantMessageEvent", QJsonObject{{"type", "text_delta"}, {"delta", d}, {"contentIndex", 0}}}});
+        };
+        m.applyFrame(QJsonObject{{"type", "message_start"}, {"message", QJsonObject{{"role", "assistant"}}}});
+        delta(QStringLiteral("The decryptor sits at 0x401000 and runs RC4 over the config."));
+        int row = -1;
+        QVERIFY(rktest::waitFor([&] {
+            for (int i = 0; i < m.rowCount(); ++i)
+                if (m.at(i).kind == ItemKind::Text && m.at(i).text.contains("config")) row = i;
+            return row >= 0;
+        }, 2000));
+        TranscriptView v;
+        v.resize(600, 300);
+        v.setTranscriptModel(&m);
+        v.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&v));
+        const QModelIndex idx = m.index(row, 0);
+        QVERIFY(rktest::waitFor([&] { return v.visualRect(idx).height() > 0; }, 2000));
+        // press on the text: the selection overlay opens; select its first word with the mouse up again
+        QPointer<QTextBrowser> sel;
+        const QRect r = v.visualRect(idx);
+        for (int x = r.left() + 10; x < r.right() && !sel; x += 8) {
+            QTest::mousePress(v.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(x, r.top() + r.height() / 2));
+            QCoreApplication::processEvents();
+            sel = v.viewport()->findChild<QTextBrowser*>(QStringLiteral("rk_selection"));
+        }
+        QVERIFY(sel);
+        QTest::mouseRelease(sel->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(2, 2));
+        QTextCursor c(sel->document());
+        c.movePosition(QTextCursor::EndOfWord, QTextCursor::KeepAnchor);
+        sel->setTextCursor(c);
+        QCOMPARE(sel->textCursor().selectedText(), QStringLiteral("The"));
+        const int scrolled = v.verticalScrollBar()->value();
+        // more text streams in, past the bottom of the view
+        for (int i = 0; i < 40; ++i) delta(QStringLiteral("\n\nStep %1 of the key schedule.").arg(i));
+        QTRY_VERIFY_WITH_TIMEOUT(m.at(row).text.contains("Step 39"), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(v.verticalScrollBar()->maximum() > scrolled + 100, 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(sel && sel->toPlainText().contains("Step 39"), 2000);
+        QTest::qWait(50);  // a closed overlay would be gone by now (deferred delete)
+        QVERIFY(sel && sel->isVisible());
+        QCOMPARE(sel->textCursor().selectedText(), QStringLiteral("The"));  // the selection stayed
+        QCOMPARE(v.verticalScrollBar()->value(), scrolled);                 // the view held still under it
+        // while the mouse is down in it (a drag), its text holds; the release brings in what streamed meanwhile
+        QTest::mousePress(sel->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(4, 4));
+        delta(QStringLiteral("\n\nStep 40, during the drag."));
+        QTRY_VERIFY_WITH_TIMEOUT(m.at(row).text.contains("Step 40"), 2000);
+        QTest::qWait(100);
+        QVERIFY(sel && !sel->toPlainText().contains("Step 40"));
+        QTest::mouseRelease(sel->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(30, 4));
+        QTRY_VERIFY_WITH_TIMEOUT(sel && sel->toPlainText().contains("Step 40"), 2000);
+        sel->clearFocus();  // the selection ends: the view follows the answer again
+        QTRY_VERIFY_WITH_TIMEOUT(!sel, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(v.verticalScrollBar()->value(), v.verticalScrollBar()->maximum(), 2000);
     }
 
     // "@" offers what a message can bring; a function kind goes on to the functions (the cursor's first, then by

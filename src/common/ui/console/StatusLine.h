@@ -14,6 +14,7 @@ public:
     explicit StatusLine(QWidget* parent = nullptr);
 
     void setActivity(const ChatActivity& a);
+    const ChatActivity& activity() const { return a_; }  // what it shows
     void setModelFallback(const QString& model);  // no chat yet: the configured model
     void setLocation(quint64 address, const QString& function);
     QSize sizeHint() const override;

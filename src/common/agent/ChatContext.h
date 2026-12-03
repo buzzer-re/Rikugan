@@ -26,12 +26,21 @@ struct DbContext;
 
 enum class ApprovalChoice { Allow, AlwaysAllow, Deny };
 
+// ApprovalChoice as frames carry it ("allow", "always", "deny").
+inline QString approvalChoiceName(ApprovalChoice c) {
+    return c == ApprovalChoice::Allow ? QStringLiteral("allow") : c == ApprovalChoice::AlwaysAllow ? QStringLiteral("always") : QStringLiteral("deny");
+}
+inline ApprovalChoice approvalChoiceFromName(const QString& s) {
+    return s == QLatin1String("allow") ? ApprovalChoice::Allow : s == QLatin1String("always") ? ApprovalChoice::AlwaysAllow : ApprovalChoice::Deny;
+}
+
 struct ApprovalRequest {
     enum Kind { Script, Mutation };
     Kind kind = Script;
     QString toolName;
     QJsonObject arguments;
     QString reason;
+    QString subagentId;  // the subagent asking (its own chat shows the card too); empty: the chat's agent
 };
 
 struct UserAnswer {

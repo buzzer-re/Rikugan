@@ -104,6 +104,8 @@ Q_SIGNALS:
     void questionAsked(int requestId, const QString& question, const QStringList& options);
     void decisionRequested(int requestId, const QString& kind, const QJsonObject& payload);
     void cardCancelled(int requestId);
+    // an approval was answered (from any copy of its card: the chat's, or its subagent's chat)
+    void approvalResolved(int requestId, rk::ApprovalChoice choice);
     void promptFinished(const QString& status, const QString& error, const QString& lastText);
 
 protected:

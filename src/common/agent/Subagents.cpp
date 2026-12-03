@@ -219,6 +219,13 @@ QString subagentArgSummary(const QJsonObject& args) {
     return {};
 }
 
+// Its footer in "Open chat" (model, effort, context use): omc's state of its own session, as a frame of its transcript.
+void appendState(const QString& id, const QJsonObject& st) {
+    if (st.isEmpty()) return;
+    SubagentRegistry::instance().appendFrame(
+        id, QJsonDocument(QJsonObject{{"type", "rikugan_state"}, {"state", st}}).toJson(QJsonDocument::Compact).toStdString());
+}
+
 }  // namespace
 
 SubagentOutcome runSubagent(ChatContext& parent, const SubagentSpec& spec, const std::shared_ptr<CancelToken>& token) {
@@ -293,6 +300,14 @@ SubagentOutcome runSubagent(ChatContext& parent, const SubagentSpec& spec, const
     auto listener = std::make_shared<SessionListener>(child, nullptr);
     listener->setFrameFn([watch, id, maxTurns = spec.maxTurns, ui](std::string_view type, const std::string& json) {
         SubagentRegistry::instance().appendFrame(id, json);  // its transcript, for "Open chat"
+        if (type == "turn_end" || type == "auto_compaction_end" || type == "manual_compaction_end") {  // the context it uses now
+            std::shared_ptr<OmcSession> s;
+            {
+                std::lock_guard<std::mutex> g(watch->mu);
+                s = watch->session.lock();
+            }
+            if (s) s->refreshStateAsync([id](const QJsonObject& st) { appendState(id, st); });
+        }
         if (type == "turn_start") {
             const int n = ++watch->turns;
             SubagentRegistry::instance().update(id, [n](SubagentInfo& i) { i.turnCount = n; });
@@ -380,6 +395,7 @@ SubagentOutcome runSubagent(ChatContext& parent, const SubagentSpec& spec, const
     }
     std::weak_ptr<OmcSession> weak = session;
     listener->setSession(session);
+    session->post([id](OmcSession& s) { appendState(id, s.cachedState()); });  // its footer before the first turn ends
     SubagentRegistry::instance().setCanceller(id, [weak, watch] {
         watch->stopped = true;
         if (auto s = weak.lock()) s->abort();

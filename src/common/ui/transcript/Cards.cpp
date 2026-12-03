@@ -105,14 +105,14 @@ public:
         else if (!args.isEmpty())
             addCode(QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Indented)).trimmed(), kLanguageJson, 12);
         const int id = item.requestId;
-        auto answer = [this, id](ApprovalChoice c, const QString& label) {
+        auto answer = [this, id](ApprovalChoice c) {
             if (chat_) chat_->answerApproval(id, c);
-            finish(label);
+            finish(approvalResolution(c));  // the other copy of the card (a subagent's chat) reads the same
         };
-        connect(addButton(tr("Allow"), true), &QPushButton::clicked, this, [answer] { answer(ApprovalChoice::Allow, tr("Allowed")); });
+        connect(addButton(tr("Allow"), true), &QPushButton::clicked, this, [answer] { answer(ApprovalChoice::Allow); });
         connect(addButton(script ? tr("Always allow scripts in this chat") : tr("Allow for this chat")), &QPushButton::clicked, this,
-                [answer] { answer(ApprovalChoice::AlwaysAllow, tr("Allowed for this chat")); });
-        connect(addButton(tr("Deny"), false, true), &QPushButton::clicked, this, [answer] { answer(ApprovalChoice::Deny, tr("Denied")); });
+                [answer] { answer(ApprovalChoice::AlwaysAllow); });
+        connect(addButton(tr("Deny"), false, true), &QPushButton::clicked, this, [answer] { answer(ApprovalChoice::Deny); });
     }
 };
 

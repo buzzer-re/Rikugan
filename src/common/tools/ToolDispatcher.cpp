@@ -193,7 +193,8 @@ ToolResult ToolDispatcher::execute(ChatContext& chat, const QString& toolName, c
 
     if (spec->has(Script) && !chat.alwaysAllowScripts.load()) {
         if (!chat.ui) return ToolResult::error(QStringLiteral("Tool execution denied by user."));
-        const ApprovalChoice c = chat.ui->askApproval(ApprovalRequest{ApprovalRequest::Script, toolName, args, {}}, token);
+        const ApprovalChoice c =
+            chat.ui->askApproval(ApprovalRequest{ApprovalRequest::Script, toolName, args, {}, chat.subagentId}, token);
         if (c == ApprovalChoice::Deny) return ToolResult::error(QStringLiteral("Tool execution denied by user."));
         if (c == ApprovalChoice::AlwaysAllow) chat.alwaysAllowScripts = true;
     }
@@ -201,7 +202,8 @@ ToolResult ToolDispatcher::execute(ChatContext& chat, const QString& toolName, c
     // a script's card shows its code and is its approval: it is not asked again as a database change
     if (mutating && !spec->has(Script) && RikuganConfig::instance().approveMutations && chat.ui &&
         !chat.alwaysAllowMutations.load()) {
-        const ApprovalChoice c = chat.ui->askApproval(ApprovalRequest{ApprovalRequest::Mutation, toolName, args, {}}, token);
+        const ApprovalChoice c =
+            chat.ui->askApproval(ApprovalRequest{ApprovalRequest::Mutation, toolName, args, {}, chat.subagentId}, token);
         if (c == ApprovalChoice::Deny) return ToolResult::error(QStringLiteral("Mutation denied by user."));
         if (c == ApprovalChoice::AlwaysAllow) chat.alwaysAllowMutations = true;
     }

@@ -51,6 +51,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void leaveEvent(QEvent* e) override;
+    bool eventFilter(QObject* watched, QEvent* e) override;  // the selection overlay's mouse (a drag in progress)
     void rowsInserted(const QModelIndex& parent, int start, int end) override;
     void dataChanged(const QModelIndex& topLeft, const QModelIndex& bottomRight, const QList<int>& roles = {}) override;
     void reset() override;
@@ -66,6 +67,7 @@ private:
     void tickSpinner();
     void openSelection(const QModelIndex& index, QMouseEvent* press);
     void closeSelection();
+    void syncSelection();  // the overlay follows its row: streamed text, a scroll (the selection stays)
     void activate(const QModelIndex& index, const QPoint& pos);
     void restyle();
 
@@ -76,6 +78,7 @@ private:
     QPushButton* pill_ = nullptr;
     QPointer<QTextBrowser> selection_;
     quint64 selectionId_ = 0;
+    bool selecting_ = false;  // the mouse is down in the overlay: its text waits for the release
     QTimer spinner_;  // runs only while the chat works
     QElapsedTimer spinClock_;
     bool follow_ = true;

@@ -9,6 +9,7 @@
 
 #include "TestEnv.h"
 #include "common/agent/ChatExport.h"
+#include "common/agent/Subagents.h"
 #include "common/config/RikuganConfig.h"
 #include "common/ui/transcript/TranscriptModel.h"
 
@@ -241,6 +242,35 @@ private Q_SLOTS:
         QCOMPARE(m.at(firstRow(m, ItemKind::Tool)).status, ToolStatus::Cancelled);
         QCOMPARE(m.activity().lastOutcome, QString("cancelled"));
         QVERIFY(m.activity().currentTool.isEmpty());
+    }
+
+    // a subagent row stops spinning once nothing reports on it: the run ended without its result (or a replay has
+    // the call alone); one the registry still runs keeps going
+    void subagentRowsStopWhenNothingRuns() {
+        rk::SubagentInfo live;
+        live.name = "still mapping";
+        live.task = "map the callers";
+        live.status = rk::SubagentStatus::Running;
+        const QString liveId = rk::SubagentRegistry::instance().add(live);
+        const auto cleanup = qScopeGuard([&] {
+            rk::SubagentRegistry::instance().update(liveId, [](rk::SubagentInfo& i) { i.status = rk::SubagentStatus::Completed; });
+            rk::SubagentRegistry::instance().removeFinished();
+        });
+        TranscriptModel m;
+        m.setBusy(true);
+        m.applyFrame(toolStart("s1", "spawn_subagent", {{"task", "trace the unpacker"}}));
+        m.applyFrame(toolStart("s2", "spawn_subagent", {{"task", "map the callers"}}));
+        m.applyFrame(QJsonObject{{"type", "rikugan_subagent_event"}, {"subagentId", liveId}, {"event", "turn_start"}});
+        const int task = firstRow(m, ItemKind::Task);
+        QVERIFY(task >= 0);
+        QCOMPARE(m.at(task).agents.size(), 2);
+        QCOMPARE(m.at(task).agents[0].status, QString("running"));
+        m.setBusy(false);  // stopped: no tool_execution_end came for either call
+        QCOMPARE(m.at(task).agents[0].status, QString("cancelled"));
+        QVERIFY(m.at(task).agents[0].endedMs > 0);
+        QCOMPARE(m.at(task).agents[1].status, QString("running"));  // the registry still runs it
+        for (const AgentRow& r : m.activity().agents)
+            QVERIFY2(r.status != QLatin1String("running") || r.id == liveId, qPrintable(r.task));
     }
 
     void btwAnswerStreamsIntoOneRow() {

@@ -80,6 +80,9 @@ struct TranscriptItem {
     int requestId = 0;
 };
 
+// What an answered approval card shows ("Allowed", "Allowed for this chat", "Denied").
+QString approvalResolution(ApprovalChoice choice);
+
 class TranscriptModel : public QAbstractListModel {
     Q_OBJECT
 public:
@@ -89,6 +92,9 @@ public:
     // Follows `chat` (frames, transcript replay, cards, busy state, queue). Rebuilds when the transcript loads.
     void bind(ChatSession* chat);
     ChatSession* chat() const { return chat_; }
+    // Who answers the cards: the bound chat, or for a subagent's transcript (not bound) the chat that started it.
+    void setAnsweringChat(ChatSession* chat) { answering_ = chat; }
+    ChatSession* cardChat() const { return chat_ ? chat_.data() : answering_.data(); }
 
     // The reducer's inputs, public for tests (bind connects them).
     void applyFrame(const QJsonObject& frame);
@@ -97,6 +103,7 @@ public:
     void setBusy(bool busy);
     void addCard(ItemKind kind, int requestId, const QJsonObject& payload);
     void cancelCard(int requestId);
+    void resolveApproval(int requestId, ApprovalChoice choice);  // from any copy of the card
     void promptFinished(const QString& status, const QString& error);
     // A command the user typed, shown as typed. omc echoes only a /skill back as a user message, which then
     // replaces this line (see onMessageStart).
@@ -148,6 +155,7 @@ private:
     void onToolEnd(const QString& id, const QJsonObject& result, bool isError, qint64 now);
     void onSubagentEvent(const QJsonObject& f);
     void refreshAgents();
+    void settleAgents();  // subagent rows nothing will report on any more stop spinning
     void finishStreaming();
     // a thought that stopped streaming: its end time, and folded unless the user toggled it
     void foldThought(TranscriptItem& t);
@@ -165,6 +173,7 @@ private:
     ToolKind kindOf(const QString& tool) const;
 
     QPointer<ChatSession> chat_;
+    QPointer<ChatSession> answering_;  // setAnsweringChat
     QList<TranscriptItem> items_;
     quint64 nextId_ = 1;
     QHash<quint64, int> rowCache_;  // id -> row (rows only grow or reset)

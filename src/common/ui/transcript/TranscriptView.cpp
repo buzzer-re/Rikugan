@@ -676,12 +676,14 @@ private:
             if (ls.size() > kDetailLines) line(QStringLiteral("\u2026 %1 more lines").arg(ls.size() - kDetailLines), muted);
             return;
         }
+        // a file written (its path and content) or a script (its code, then what it printed below)
+        const bool written = it.toolName == QLatin1String("write");
         if (!it.code.isEmpty()) {
-            line(str(it.args, "path"), muted);
+            if (written) line(str(it.args, "path"), muted);
             const int start = c.position();
             lines(it.code, plain, kDetailLines);
             // syntax colours over the inserted lines
-            const QString language = languageForPath(str(it.args, "path"));
+            const QString language = written ? languageForPath(str(it.args, "path")) : kLanguagePython;
             if (!language.isEmpty()) {
                 int state = -1;
                 for (QTextBlock b = d->findBlock(start); b.isValid(); b = b.next()) {
@@ -702,7 +704,7 @@ private:
             }
             return;
         }
-        if (!it.result.isEmpty() && it.code.isEmpty()) {
+        if (!it.result.isEmpty() && (it.code.isEmpty() || !written)) {
             if (!first) line(QString(), muted);
             lines(it.result.trimmed(), it.status == ToolStatus::Error ? del : plain, kDetailLines);
         }
@@ -1444,7 +1446,8 @@ void TranscriptView::scrollToEnd() {
 }
 
 void TranscriptView::onRangeChanged(int, int max) {
-    if (follow_) {
+    // following pauses while text is selected: the text must not move under the mouse (it follows again on close)
+    if (follow_ && !selection_) {
         settingScroll_ = true;
         verticalScrollBar()->setValue(max);
         settingScroll_ = false;
@@ -1458,7 +1461,7 @@ void TranscriptView::onScrolled(int value) {
         unseen_ = 0;
         pill_->hide();
     }
-    closeSelection();
+    syncSelection();
 }
 
 void TranscriptView::rowsInserted(const QModelIndex& parent, int start, int end) {
@@ -1481,7 +1484,7 @@ void TranscriptView::dataChanged(const QModelIndex& topLeft, const QModelIndex& 
     Q_EMIT delegate_->sizeHintChanged(topLeft);
     if (selection_ && model_)
         for (int r = topLeft.row(); r <= bottomRight.row() && r < model_->rowCount(); ++r)
-            if (model_->at(r).id == selectionId_) closeSelection();
+            if (model_->at(r).id == selectionId_) syncSelection();  // streamed text: the selection stays
 }
 
 void TranscriptView::reset() {
@@ -1549,7 +1552,7 @@ void TranscriptView::syncCards(int from, int to) {
             continue;
         }
         if (existing) continue;
-        TranscriptCard* card = TranscriptCard::create(it, model_->chat(), viewport());
+        TranscriptCard* card = TranscriptCard::create(it, model_->cardChat(), viewport());
         if (!card) continue;
         const quint64 id = it.id;
         cards_.insert(id, card);
@@ -1585,13 +1588,14 @@ void TranscriptView::placePill() {
 }
 
 void TranscriptView::resizeEvent(QResizeEvent* e) {
-    closeSelection();
     QListView::resizeEvent(e);
     syncEmpty();
     if (pill_->isVisible()) placePill();
-    if (follow_) QTimer::singleShot(0, this, [this] {
-            if (follow_) scrollToEnd();
-        });
+    // the rows reflow at the new width (a scroll bar that appeared as text streamed, too): the selection with them
+    QTimer::singleShot(0, this, [this] {
+        if (follow_ && !selection_) scrollToEnd();
+        syncSelection();
+    });
 }
 
 void TranscriptView::updateSpinner() {
@@ -1754,6 +1758,7 @@ void TranscriptView::openSelection(const QModelIndex& index, QMouseEvent* press)
     delegate_->selectionItem = it.id;
     delegate_->selectionDetail = detail;
     viewport()->update(visualRect(index));
+    b->viewport()->installEventFilter(this);  // a drag in progress holds the overlay's text (eventFilter)
     // the press that opened it starts the selection
     QMouseEvent forwarded(press->type(), b->viewport()->mapFrom(viewport(), press->position().toPoint()), press->globalPosition(),
                           press->button(), press->buttons(), press->modifiers());
@@ -1763,15 +1768,54 @@ void TranscriptView::openSelection(const QModelIndex& index, QMouseEvent* press)
     });
 }
 
+bool TranscriptView::eventFilter(QObject* watched, QEvent* e) {
+    if (selection_ && watched == selection_->viewport()) {
+        if (e->type() == QEvent::MouseButtonPress) selecting_ = true;
+        else if (e->type() == QEvent::MouseButtonRelease && selecting_) {
+            selecting_ = false;
+            QTimer::singleShot(0, this, [this] { syncSelection(); });  // the text that streamed while it was held
+        }
+    }
+    return QListView::eventFilter(watched, e);
+}
+
+// The overlay over a row that changes (streamed text) or moves (a scroll): the same selection, over the row's
+// current text and place. Its text waits while the mouse is down in it, since a new document would end the drag.
+void TranscriptView::syncSelection() {
+    if (!selection_ || !model_) return;
+    const int row = model_->rowOfId(selectionId_);
+    if (row < 0) return closeSelection();
+    const QModelIndex index = model_->index(row, 0);
+    QRect where;
+    QTextDocument* doc = delegate_->selectableDoc(index, delegate_->selectionDetail, &where);
+    if (!doc) return closeSelection();
+    QTextBrowser* b = selection_;
+    if (!selecting_ && doc->toPlainText() != b->document()->toPlainText()) {
+        const QTextCursor was = b->textCursor();
+        QTextDocument* old = b->document();
+        b->setDocument(doc->clone(b));
+        old->deleteLater();
+        const int end = b->document()->characterCount() - 1;
+        QTextCursor c(b->document());
+        c.setPosition(std::min(was.anchor(), end));
+        c.setPosition(std::min(was.position(), end), QTextCursor::KeepAnchor);
+        b->setTextCursor(c);
+    }
+    b->document()->setTextWidth(where.width());
+    b->setGeometry(where.translated(visualRect(index).topLeft()));
+}
+
 void TranscriptView::closeSelection() {
     if (!selection_) return;
     QTextBrowser* b = selection_;
     selection_ = nullptr;
     selectionId_ = 0;
+    selecting_ = false;
     delegate_->selectionItem = 0;
     b->hide();
     b->deleteLater();
     viewport()->update();  // the row paints its text again
+    if (follow_) onRangeChanged(0, verticalScrollBar()->maximum());  // following resumes
 }
 
 void TranscriptView::contextMenuEvent(QContextMenuEvent* e) {

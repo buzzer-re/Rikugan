@@ -106,6 +106,16 @@ AgentRow rowFromInfo(AgentRow r, const SubagentInfo& i) {
     return r;
 }
 
+}  // namespace
+
+QString approvalResolution(ApprovalChoice c) {
+    return c == ApprovalChoice::Allow         ? TranscriptModel::tr("Allowed")
+           : c == ApprovalChoice::AlwaysAllow ? TranscriptModel::tr("Allowed for this chat")
+                                              : TranscriptModel::tr("Denied");
+}
+
+namespace {
+
 QJsonObject approvalPayload(const ApprovalRequest& r) {
     return QJsonObject{{"kind", r.kind == ApprovalRequest::Mutation ? "mutation" : "script"},
                        {"toolName", r.toolName},
@@ -168,6 +178,7 @@ void TranscriptModel::bind(ChatSession* chat) {
         addCard(ItemKind::Decision, id, QJsonObject{{"kind", kind}, {"payload", payload}});
     });
     connect(chat, &ChatSession::cardCancelled, this, &TranscriptModel::cancelCard);
+    connect(chat, &ChatSession::approvalResolved, this, &TranscriptModel::resolveApproval);
     setBusy(chat->busy());
 }
 
@@ -543,6 +554,14 @@ void TranscriptModel::applyFrame(const QJsonObject& f) {
         blockTool_.clear();
     } else if (type == QLatin1String("turn_end")) {
         finishStreaming();
+    } else if (type == QLatin1String("rikugan_state")) {  // a subagent's own state (Subagents.cpp), for its footer
+        applyState(f.value(QLatin1String("state")).toObject());
+    } else if (type == QLatin1String("rikugan_approval")) {  // a subagent's card, mirrored into its transcript
+        addCard(ItemKind::Approval, f.value(QLatin1String("requestId")).toInt(), f.value(QLatin1String("request")).toObject());
+    } else if (type == QLatin1String("rikugan_card_cancelled")) {
+        cancelCard(f.value(QLatin1String("requestId")).toInt());
+    } else if (type == QLatin1String("rikugan_card_resolved")) {
+        resolveApproval(f.value(QLatin1String("requestId")).toInt(), approvalChoiceFromName(str(f, "choice")));
     } else if (type == QLatin1String("auto_compaction_start") || type == QLatin1String("manual_compaction_start")) {
         addNotice(QStringLiteral("Compacting context\u2026"));
     } else if (type == QLatin1String("auto_compaction_end") || type == QLatin1String("manual_compaction_end")) {
@@ -916,6 +935,7 @@ void TranscriptModel::onToolStart(const QString& id, const QString& name, const 
         t.args = args;
         t.label = toolLabel(name, args);
         if (name == QLatin1String("write")) t.code = str(args, "content");
+        else if (hostTools_.contains(name) && args.value(QLatin1String("code")).isString()) t.code = str(args, "code");  // a script
         learnSymbols(args);
         computeChips(t);
     }
@@ -1082,6 +1102,14 @@ void TranscriptModel::cancelCard(int requestId) {
     }
 }
 
+void TranscriptModel::resolveApproval(int requestId, ApprovalChoice choice) {
+    for (int i = int(items_.size()) - 1; i >= 0; --i)
+        if (items_[i].requestId == requestId && items_[i].kind == ItemKind::Approval) {
+            if (!items_[i].resolved) resolveCard(i, approvalResolution(choice));
+            return;
+        }
+}
+
 void TranscriptModel::resolveCard(int row, const QString& resolution) {
     if (row < 0 || row >= items_.size()) return;
     items_[row].resolved = true;
@@ -1131,6 +1159,7 @@ void TranscriptModel::setBusy(bool busy) {
     if (!busy) {
         finishStreaming();
         closeStaleCards();
+        settleAgents();
     }
     activity([&](ChatActivity& a) {
         a.running = busy;
@@ -1236,8 +1265,37 @@ void TranscriptModel::applyTranscript(const QJsonArray& messages) {
     step_ = text_ = thinking_ = task_ = 0;
     tools_.clear();
     endResetModel();
+    if (!activity_.running) settleAgents();  // a run that stopped before its subagents reported
     Q_EMIT activityChanged();
     Q_EMIT awaitingChanged();
+}
+
+// A subagent row still shows "running" when nothing will report on it any more: the run ended without its result
+// (stopped, failed), or a replayed transcript has its call without one. The registry decides: an agent it still
+// runs keeps its spinner, any other row stops, as cancelled.
+void TranscriptModel::settleAgents() {
+    auto live = [](const AgentRow& r) {
+        if (r.id.isEmpty()) return false;
+        const std::optional<SubagentInfo> info = SubagentRegistry::instance().get(r.id);
+        return info && (info->status == SubagentStatus::Running || info->status == SubagentStatus::Pending);
+    };
+    const qint64 now = nowMs();
+    auto settle = [&](AgentRow& r) {
+        if (r.status != QLatin1String("running") || live(r)) return false;
+        r.status = QStringLiteral("cancelled");
+        if (!r.endedMs) r.endedMs = now;
+        return true;
+    };
+    for (int i = 0; i < items_.size(); ++i) {
+        if (items_[i].kind != ItemKind::Task) continue;
+        bool changed = false;
+        for (AgentRow& r : items_[i].agents) changed |= settle(r);
+        if (changed) touch(i);
+    }
+    ChatActivity next = activity_;
+    bool changed = false;
+    for (AgentRow& r : next.agents) changed |= settle(r);
+    if (changed) activity([&](ChatActivity& a) { a.agents = next.agents; });
 }
 
 void TranscriptModel::restoreAssistant(const QJsonObject& m) {
