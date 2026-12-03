@@ -1,10 +1,12 @@
 #pragma once
 // "Provider": pick a provider, sign in to it or give it an API key, then pick its model and thinking level. Custom
-// connections (any OpenAI-compatible, Anthropic or Ollama endpoint) are providers too, added with "+". Below: sharing
-// logins with the omc command-line agent and local model discovery.
+// connections (any OpenAI-compatible, Anthropic or Ollama endpoint) are providers too, added with "+": their one
+// Model list is filled from the server (Test connection) and takes a typed name. Below: sharing logins with the omc
+// command-line agent and local model discovery. Everything applies when Settings is saved, without a restart.
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
+#include <QSet>
 #include <QStringList>
 #include <QWidget>
 
@@ -53,6 +55,8 @@ private:
     QString modelKey() const;  // "provider/id" from the model combo, empty for automatic
     QStringList modelIdsFor(const QString& provider) const;
     QStringList levelsFor(const QString& model) const;
+    QStringList savedModels(const CustomEndpoint& e) const;
+    void testConnectionModels();
 
     void addConnection();
     void removeConnection();
@@ -67,6 +71,7 @@ private:
     QList<LoginProvider> logins_;     // get_login_providers, in omc's order
     QJsonObject auth_;                // auth.json: which providers hold a login or a key
     QList<CustomEndpoint> customs_;   // edited in place, saved on OK
+    QSet<QString> fetched_;           // connections whose server was asked for its models in this dialog
     QStringList serviceLevels_;
     bool filling_ = false;
 
@@ -81,18 +86,19 @@ private:
     QPushButton* saveKey_ = nullptr;
     QLineEdit* apiBase_ = nullptr;
     QComboBox* apiType_ = nullptr;
-    QLineEdit* connModels_ = nullptr;
     QSpinBox* connContext_ = nullptr;
     QSpinBox* connMaxTokens_ = nullptr;
     QWidget* connCaRow_ = nullptr;
     QLineEdit* connCa_ = nullptr;
+    QPushButton* connCaBrowse_ = nullptr;
+    QCheckBox* connIgnoreCert_ = nullptr;
     QWidget* connTestRow_ = nullptr;
+    QPushButton* connTest_ = nullptr;
     QLabel* connTestResult_ = nullptr;
     QComboBox* model_ = nullptr;
     QComboBox* thinking_ = nullptr;
     QComboBox* verifierModel_ = nullptr;
     QLabel* status_ = nullptr;
-    QLabel* restartHint_ = nullptr;
     QCheckBox* useOmcLogins_ = nullptr;
     QCheckBox* useExternal_ = nullptr;
     QCheckBox* discover_ = nullptr;

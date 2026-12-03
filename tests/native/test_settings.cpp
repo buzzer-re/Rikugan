@@ -1,9 +1,13 @@
 // Settings dialog against the mock environment: provider → model choice, API keys in auth.json, custom
-// connections (with their context window in models.yml), mcp.json and the host MCP server's address, and Settings
-// on a fresh install with no credentials at all.
+// connections (their one Model list filled from the server, their context window in models.yml), local model
+// discovery applied without a restart, mcp.json and the host MCP server's address, and Settings on a fresh install
+// with no credentials at all.
 #ifndef _WIN32
 #include <sys/stat.h>
 #endif
+
+#include <atomic>
+#include <memory>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -11,6 +15,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -18,6 +23,8 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QtTest>
 
 #include "TestEnv.h"
@@ -26,7 +33,44 @@
 #include "common/omc/AgentHome.h"
 #include "common/omc/ServiceSession.h"
 #include "common/ui/settings/SettingsDialog.h"
+#include "common/util/Env.h"
 #include "common/util/Files.h"
+
+namespace {
+
+// A model server on this machine: GET <anything>/models lists `models` as OpenAI does; any other path answers {}.
+class FakeModelServer : public QTcpServer {
+public:
+    explicit FakeModelServer(const QStringList& models) {
+        QJsonArray data;
+        for (const QString& m : models) data.append(QJsonObject{{"id", m}});
+        list_ = QJsonDocument(QJsonObject{{"data", data}}).toJson(QJsonDocument::Compact);
+        connect(this, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket* s = nextPendingConnection()) {
+                connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+                connect(s, &QTcpSocket::readyRead, s, [this, s] {
+                    const QByteArray got = s->property("got").toByteArray() + s->readAll();
+                    s->setProperty("got", got);
+                    if (!got.contains("\r\n\r\n")) return;
+                    const QByteArray path = got.split(' ').value(1).split('?').first();
+                    const QByteArray body = path.endsWith("/models") ? list_ : QByteArray("{}");
+                    if (path.endsWith("/models")) ++listed;
+                    s->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
+                             QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    s->disconnectFromHost();
+                });
+            }
+        });
+        listen(QHostAddress::LocalHost, 0);
+    }
+    QString base() const { return QStringLiteral("http://127.0.0.1:%1/v1").arg(serverPort()); }
+    int listed = 0;  // model list requests answered
+
+private:
+    QByteArray list_;
+};
+
+}  // namespace
 
 class SettingsTest : public QObject {
     Q_OBJECT
@@ -46,6 +90,13 @@ class SettingsTest : public QObject {
         providers->setCurrentIndex(idx);
         Q_EMIT providers->activated(idx);
         return true;
+    }
+
+    // The provider settings in effect, as Settings' OK applies them, waiting for omc's reload
+    static bool applyNow() {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        rk::AgentHome::applyProviderSettings([done] { *done = true; });
+        return rktest::waitFor([&] { return done->load(); }, 30000);
     }
 
 private Q_SLOTS:
@@ -150,23 +201,38 @@ private Q_SLOTS:
         rk::ServiceSession::reloadCredentials();
     }
 
+    // One Model list per connection: a new connection asks its server for its models, which fill the list, and a
+    // name typed there is saved with them.
     void customConnectionRoundTrip() {
         const rk::RikuganConfig original = rk::RikuganConfig::instance();
+        const auto restore = qScopeGuard([&] {
+            rk::RikuganConfig::instance() = original;
+            QVERIFY(original.save());
+            QVERIFY(applyNow());
+        });
         const int n = int(original.customEndpoints.size());  // the endpoints tests/native/main.cpp registered
+        FakeModelServer server({"small", "big"});
+        QVERIFY(server.isListening());
         {
             rk::SettingsDialog dlg;
             auto* providers = dlg.findChild<QComboBox*>(QStringLiteral("providerCombo"));
             auto* add = dlg.findChild<QPushButton*>(QStringLiteral("addConnectionButton"));
             QVERIFY(providers && add);
+            QVERIFY(!dlg.findChild<QLineEdit*>(QStringLiteral("connectionModelsEdit")));  // the Model list is the only one
             add->click();
             auto* conn = dlg.findChild<QDialog*>(QStringLiteral("addConnectionDialog"));
             QVERIFY(conn);
             conn->findChild<QLineEdit*>(QStringLiteral("connectionNameEdit"))->setText(QStringLiteral("mylocal"));
-            conn->findChild<QLineEdit*>(QStringLiteral("connectionUrlEdit"))->setText(QStringLiteral("http://127.0.0.1:9/v1"));
+            conn->findChild<QLineEdit*>(QStringLiteral("connectionUrlEdit"))->setText(server.base());
             conn->findChild<QComboBox*>(QStringLiteral("connectionApiCombo"))->setCurrentText(QStringLiteral("anthropic-messages"));
             conn->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
             QCOMPARE(providers->currentData().toString(), QStringLiteral("mylocal"));
-            QTest::keyClicks(dlg.findChild<QLineEdit*>(QStringLiteral("connectionModelsEdit")), QStringLiteral("small, big"));
+            auto* model = dlg.findChild<QComboBox*>(QStringLiteral("modelCombo"));
+            QVERIFY(model && model->isEditable());
+            QVERIFY2(rktest::waitFor([&] { return model->count() == 2; }, 20000),
+                     qPrintable(dlg.findChild<QLabel*>(QStringLiteral("testConnectionResult"))->text()));
+            QCOMPARE(server.listed, 1);
+            QCOMPARE(model->itemText(0), QStringLiteral("small"));
             QTest::keyClicks(dlg.findChild<QLineEdit*>(QStringLiteral("apiKeyEdit")), QStringLiteral("LOCAL_KEY"));
             auto* context = dlg.findChild<QSpinBox*>(QStringLiteral("connectionContextSpin"));
             auto* maxTokens = dlg.findChild<QSpinBox*>(QStringLiteral("connectionMaxTokensSpin"));
@@ -175,9 +241,9 @@ private Q_SLOTS:
             context->setValue(200000);
             maxTokens->setValue(16000);
             QTest::keyClicks(dlg.findChild<QLineEdit*>(QStringLiteral("connectionCaEdit")), QStringLiteral("~/certs/inference.pem"));
-            auto* model = dlg.findChild<QComboBox*>(QStringLiteral("modelCombo"));
-            QCOMPARE(model->count(), 2);
-            model->setCurrentIndex(model->findText(QStringLiteral("small")));
+            // a model the server does not list, typed by hand
+            model->lineEdit()->clear();
+            QTest::keyClicks(model->lineEdit(), QStringLiteral("typed-one"));
             QSignalSpy changed(&dlg, &rk::SettingsDialog::settingsChanged);
             clickOk(dlg);
             QCOMPARE(changed.count(), 1);
@@ -188,39 +254,106 @@ private Q_SLOTS:
         QCOMPARE(int(loaded.customEndpoints.size()), n + 1);
         const rk::CustomEndpoint& e = loaded.customEndpoints[n];
         QCOMPARE(e.id, QStringLiteral("mylocal"));
-        QCOMPARE(e.baseUrl, QStringLiteral("http://127.0.0.1:9/v1"));
+        QCOMPARE(e.baseUrl, server.base());
         QCOMPARE(e.api, QStringLiteral("anthropic-messages"));
         QCOMPARE(e.apiKey, QStringLiteral("LOCAL_KEY"));
-        QCOMPARE(e.models, (QStringList{"small", "big"}));
+        QCOMPARE(e.models, (QStringList{"typed-one", "small", "big"}));
         QCOMPARE(e.contextWindow, 200000);
         QCOMPARE(e.maxTokens, 16000);
         QCOMPARE(e.caFile, QStringLiteral("~/certs/inference.pem"));
+        QVERIFY(!e.ignoreCertificate);
         QCOMPARE(loaded.customEndpoints[0].id, QStringLiteral("mock"));
-        QCOMPARE(loaded.model, QStringLiteral("mylocal/small"));
+        QCOMPARE(loaded.model, QStringLiteral("mylocal/typed-one"));
 
         const QString yml = QString::fromUtf8(rk::readFile(agentFile("models.yml")));
-        QVERIFY2(yml.contains("mylocal:") && yml.contains("http://127.0.0.1:9/v1") && yml.contains("anthropic-messages") &&
-                     yml.contains("LOCAL_KEY") && yml.contains("small") && yml.contains("big") && yml.contains("mock:"),
+        QVERIFY2(yml.contains("mylocal:") && yml.contains(server.base()) && yml.contains("anthropic-messages") &&
+                     yml.contains("LOCAL_KEY") && yml.contains("typed-one") && yml.contains("small") && yml.contains("big") &&
+                     yml.contains("mock:"),
                  qPrintable(yml));
         // on each of the connection's models, and only there
-        QCOMPARE(yml.count(QStringLiteral("contextWindow: 200000")), 2);
-        QCOMPARE(yml.count(QStringLiteral("maxTokens: 16000")), 2);
-        QCOMPARE(yml.count(QStringLiteral("contextWindow:")), 2);
+        QCOMPARE(yml.count(QStringLiteral("contextWindow: 200000")), 3);
+        QCOMPARE(yml.count(QStringLiteral("maxTokens: 16000")), 3);
+        QCOMPARE(yml.count(QStringLiteral("contextWindow:")), 3);
 
-        // reopening shows what was saved
+        // reopening shows what was saved, without asking the server again; Ignore certificate is saved too
         {
             rk::SettingsDialog dlg;
             auto* providers = dlg.findChild<QComboBox*>(QStringLiteral("providerCombo"));
             QCOMPARE(providers->currentData().toString(), QStringLiteral("mylocal"));
-            QCOMPARE(dlg.findChild<QLineEdit*>(QStringLiteral("connectionModelsEdit"))->text(), QStringLiteral("small, big"));
+            auto* model = dlg.findChild<QComboBox*>(QStringLiteral("modelCombo"));
+            QCOMPARE(model->count(), 3);
+            QCOMPARE(model->currentText(), QStringLiteral("typed-one"));
             QCOMPARE(dlg.findChild<QSpinBox*>(QStringLiteral("connectionContextSpin"))->value(), 200000);
             QCOMPARE(dlg.findChild<QSpinBox*>(QStringLiteral("connectionMaxTokensSpin"))->value(), 16000);
-            QCOMPARE(dlg.findChild<QLineEdit*>(QStringLiteral("connectionCaEdit"))->text(), QStringLiteral("~/certs/inference.pem"));
+            auto* ca = dlg.findChild<QLineEdit*>(QStringLiteral("connectionCaEdit"));
+            QCOMPARE(ca->text(), QStringLiteral("~/certs/inference.pem"));
+            auto* ignore = dlg.findChild<QCheckBox*>(QStringLiteral("connectionIgnoreCertificate"));
+            QVERIFY(ignore && !ignore->isChecked() && ca->isEnabled());
+            ignore->click();
+            QVERIFY(!ca->isEnabled());
+            clickOk(dlg);
+            QCOMPARE(dlg.result(), int(QDialog::Accepted));
         }
+        QCOMPARE(server.listed, 1);
+        QVERIFY(rk::RikuganConfig::load().customEndpoints[n].ignoreCertificate);
+    }
 
-        rk::RikuganConfig::instance() = original;
-        QVERIFY(original.save());
-        rk::AgentHome::writeModelsYaml();
+    // Discovery of local model servers takes effect when Settings is saved: an LM Studio server's model is offered at
+    // once, and leaves the list when discovery is turned off.
+    void localDiscoveryAppliesWithoutRestart() {
+        const rk::RikuganConfig original = rk::RikuganConfig::instance();
+        FakeModelServer lmStudio({"local-coder"});
+        QVERIFY(lmStudio.isListening());
+        rk::setEnv("LM_STUDIO_BASE_URL", lmStudio.base());
+        rk::setEnv("OLLAMA_BASE_URL", QStringLiteral("http://127.0.0.1:9"));  // nothing listens: no real server is probed
+        rk::setEnv("LLAMA_CPP_BASE_URL", QStringLiteral("http://127.0.0.1:9"));
+        const auto restore = qScopeGuard([&] {
+            rk::RikuganConfig::instance() = original;
+            QVERIFY(original.save());
+            QVERIFY(applyNow());
+            for (const char* v : {"LM_STUDIO_BASE_URL", "OLLAMA_BASE_URL", "LLAMA_CPP_BASE_URL"}) rk::unsetEnv(v);
+        });
+        QVERIFY(!original.discoverLocalModels);
+        // once the dialog has the model list (the verifier list fills from it): lm-studio's models, or why there are none
+        auto offered = [](rk::SettingsDialog& dlg) -> QString {
+            auto* verifier = dlg.findChild<QComboBox*>(QStringLiteral("verifierModelCombo"));
+            if (!rktest::waitFor([&] { return verifier->findData(QStringLiteral("mock/mock-1")) >= 0; }, 30000))
+                return QStringLiteral("no model list");
+            auto* providers = dlg.findChild<QComboBox*>(QStringLiteral("providerCombo"));
+            if (providers->findData(QStringLiteral("lm-studio")) < 0) return QStringLiteral("no lm-studio provider");
+            if (!pickProvider(providers, QStringLiteral("lm-studio"))) return QStringLiteral("cannot pick lm-studio");
+            auto* model = dlg.findChild<QComboBox*>(QStringLiteral("modelCombo"));
+            QStringList ids;
+            for (int i = 0; i < model->count(); ++i) ids << model->itemText(i);
+            return QStringLiteral("lm-studio: ") + ids.join(QLatin1Char(','));
+        };
+        auto setDiscovery = [](bool on) {
+            rk::SettingsDialog dlg;
+            auto* discover = dlg.findChild<QCheckBox*>(QStringLiteral("discoverLocalModels"));
+            if (!discover) return false;
+            discover->setChecked(on);
+            clickOk(dlg);
+            return dlg.result() == int(QDialog::Accepted);
+        };
+        {
+            rk::SettingsDialog dlg;
+            const QString o = offered(dlg);  // lm-studio may be listed (it takes a key), without models
+            QVERIFY2(!o.contains(QLatin1String("local-coder")) && o != QLatin1String("no model list"), qPrintable(o));
+        }
+        QVERIFY(setDiscovery(true));
+        QVERIFY(rktest::waitFor([&] { return lmStudio.listed > 0; }, 20000));  // probed now, not at the next start
+        QVERIFY(applyNow());  // the reload Settings started has finished
+        {
+            rk::SettingsDialog dlg;
+            QCOMPARE(offered(dlg), QStringLiteral("lm-studio: local-coder"));
+        }
+        QVERIFY(setDiscovery(false));
+        QVERIFY(applyNow());
+        {
+            rk::SettingsDialog dlg;
+            const QString o = offered(dlg);
+            QVERIFY2(!o.contains(QLatin1String("local-coder")) && o != QLatin1String("no model list"), qPrintable(o));
+        }
     }
 
     // Binary Ninja's MCP server address ("binja_mcp_url"): empty means Binary Ninja's own settings decide.

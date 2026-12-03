@@ -83,6 +83,7 @@ RikuganConfig RikuganConfig::load() {
         ep.contextWindow = e.value(QStringLiteral("context_window")).toInt();
         ep.maxTokens = e.value(QStringLiteral("max_tokens")).toInt();
         ep.caFile = e.value(QStringLiteral("ca_file")).toString();
+        ep.ignoreCertificate = e.value(QStringLiteral("ignore_certificate")).toBool();
         if (!ep.id.isEmpty() && !ep.baseUrl.isEmpty()) c.customEndpoints << ep;
     }
     integer("bulk_renamer_batch_size", c.bulkRenamerBatchSize);
@@ -101,6 +102,7 @@ bool RikuganConfig::save() const {
                        {"models", fromStrings(e.models)}, {"context_window", e.contextWindow},
                        {"max_tokens", e.maxTokens}};
         if (!e.caFile.isEmpty()) eo.insert(QStringLiteral("ca_file"), e.caFile);
+        if (e.ignoreCertificate) eo.insert(QStringLiteral("ignore_certificate"), true);
         eps.append(eo);
     }
     const QJsonObject o{

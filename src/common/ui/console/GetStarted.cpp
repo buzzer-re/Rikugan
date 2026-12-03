@@ -90,6 +90,15 @@ void clearRows(QVBoxLayout* rows) {
     }
 }
 
+// The models a server listed, under what is typed (kept: the list only offers names).
+void fillModelList(QComboBox* combo, const QStringList& models) {
+    if (models.isEmpty()) return;
+    const QString typed = combo->currentText();
+    combo->clear();
+    combo->addItems(models);
+    combo->setEditText(typed.isEmpty() ? models.first() : typed);
+}
+
 // A page's content inside its scroll area: as tall as its height at the area's width. The minimum its wrapped
 // labels report assumes a narrow width; the scroll area would size the page to it and leave blank space around
 // the content. It paints the setup's background: a host's style may fill scroll area contents with its own.
@@ -116,7 +125,6 @@ GetStarted::GetStarted(QWidget* parent) : QWidget(parent) {
     buildApiKey();
     buildLocal();
     buildPickModel();
-    buildRestart();
     connect(&ThemeNotifier::instance(), &ThemeNotifier::changed, this, &GetStarted::restyle);
     restyle();
 }
@@ -252,8 +260,11 @@ void GetStarted::buildLocal() {
     localUrl_ = new QLineEdit(this);
     localUrl_->setPlaceholderText(QStringLiteral("http://localhost:8000/v1"));
     body->addWidget(localUrl_);
-    localModels_ = new QLineEdit(this);
-    localModels_->setPlaceholderText(tr("Model name, e.g. qwen2.5-coder:14b (several: separate with commas)"));
+    // one model control: type the name, or pick it from the list the server gives Test connection
+    localModels_ = new QComboBox(this);
+    localModels_->setEditable(true);
+    localModels_->setInsertPolicy(QComboBox::NoInsert);
+    localModels_->lineEdit()->setPlaceholderText(tr("Model name, e.g. qwen2.5-coder:14b, or press Test connection"));
     body->addWidget(localModels_);
     auto* row = new QHBoxLayout;
     auto* back = new QPushButton(tr("\u2190 Back"), this);
@@ -290,7 +301,9 @@ void GetStarted::buildLocal() {
             QMetaObject::invokeMethod(
                 uiAnchor(), [self, btn, r] {
                     if (btn) btn->setEnabled(true);
-                    if (self) self->localStatus_->setText(r.message);
+                    if (!self) return;
+                    self->localStatus_->setText(r.message);
+                    fillModelList(self->localModels_, r.models);
                 },
                 Qt::QueuedConnection);
         });
@@ -314,17 +327,6 @@ void GetStarted::buildPickModel() {
     back->setCursor(Qt::PointingHandCursor);
     body->addWidget(back, 0, Qt::AlignCenter);
     connect(back, &QPushButton::clicked, this, [this] { show(Choose); });
-}
-
-void GetStarted::buildRestart() {
-    QVBoxLayout* body = nullptr;
-    page(tr("Almost there"),
-         tr("The local model is saved. Restart the host once so Rikugan can reach it, then start chatting."), &body);
-    auto* ok = new QPushButton(tr("OK"), this);
-    ok->setProperty("rkPrimary", true);
-    ok->setCursor(Qt::PointingHandCursor);
-    body->addWidget(ok, 0, Qt::AlignCenter);
-    connect(ok, &QPushButton::clicked, this, &GetStarted::dismissed);
 }
 
 void GetStarted::start() {
@@ -439,26 +441,30 @@ void GetStarted::saveLocal() {
         localStatus_->setText(tr("Enter the server's address, such as http://localhost:11434."));
         return;
     }
-    QStringList models;
-    for (const QString& m : localModels_->text().split(QLatin1Char(','), Qt::SkipEmptyParts))
-        if (!m.trimmed().isEmpty()) models << m.trimmed();
-    if (models.isEmpty()) {
-        localStatus_->setText(tr("Enter the name of at least one model the server runs."));
+    const QString model = localModels_->currentText().trimmed();
+    if (model.isEmpty()) {
+        localStatus_->setText(tr("Enter the name of the model the server runs, or press Test connection to list them."));
         return;
     }
+    QStringList models{model};  // the chosen one first, then the rest the server listed
+    for (int i = 0; i < localModels_->count(); ++i)
+        if (!models.contains(localModels_->itemText(i))) models << localModels_->itemText(i);
     RikuganConfig& cfg = RikuganConfig::instance();
     const QString id = QString::fromLatin1(kind.id);
     cfg.customEndpoints.erase(std::remove_if(cfg.customEndpoints.begin(), cfg.customEndpoints.end(),
                                              [&](const CustomEndpoint& e) { return e.id == id; }),
                               cfg.customEndpoints.end());
     cfg.customEndpoints << CustomEndpoint{id, url.toString(), QString::fromLatin1(kind.api), QString(), models};
-    cfg.model = id + QLatin1Char('/') + models.first();
+    cfg.model = id + QLatin1Char('/') + model;
     if (!cfg.save()) {
         localStatus_->setText(tr("Could not save the settings."));
         return;
     }
-    AgentHome::writeModelsYaml();
-    show(Restart);
+    localStatus_->setText(tr("Saved. Loading its models\u2026"));
+    QPointer<GetStarted> self(this);
+    AgentHome::applyProviderSettings([self, id] {
+        if (self) self->waitForModels(id);
+    });
 }
 
 void GetStarted::useExternalLogins() {

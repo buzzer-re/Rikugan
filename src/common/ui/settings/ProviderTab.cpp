@@ -150,10 +150,6 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
     apiType_->setObjectName(QStringLiteral("apiTypeCombo"));
     apiType_->addItems(connectionApis());
     form_->addRow(tr("API type:"), apiType_);
-    connModels_ = new QLineEdit;
-    connModels_->setObjectName(QStringLiteral("connectionModelsEdit"));
-    connModels_->setPlaceholderText(tr("Model ids the endpoint serves, comma separated"));
-    form_->addRow(tr("Models:"), connModels_);
     auto tokenSpin = [](const char* name, int max, const QString& unset, const QString& tip) {
         auto* s = new QSpinBox;
         s->setObjectName(QLatin1String(name));
@@ -170,7 +166,7 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
     connMaxTokens_ = tokenSpin("connectionMaxTokensSpin", 10'000'000, tr("Default"),
                                tr("The most tokens a reply may have. Default: 32000, or the context window when smaller."));
     form_->addRow(tr("Max output:"), connMaxTokens_);
-    // a private server with a self-signed certificate: trust that certificate (verification stays on)
+    // a private server with a self-signed certificate: trust that certificate (verification stays on), or ignore it
     connCaRow_ = new QWidget;
     auto* caRow = new QHBoxLayout(connCaRow_);
     caRow->setContentsMargins(0, 0, 0, 0);
@@ -180,15 +176,22 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
     connCa_->setToolTip(tr("A PEM file to trust for this server's HTTPS: its self-signed certificate, or the CA that "
                            "signed it. The connection is still verified."));
     caRow->addWidget(connCa_, 1);
-    auto* caBrowse = new QPushButton(tr("Browse\u2026"));
-    caRow->addWidget(caBrowse);
+    connCaBrowse_ = new QPushButton(tr("Browse\u2026"));
+    caRow->addWidget(connCaBrowse_);
+    connIgnoreCert_ = new QCheckBox(tr("Ignore certificate"));
+    connIgnoreCert_->setObjectName(QStringLiteral("connectionIgnoreCertificate"));
+    connIgnoreCert_->setToolTip(tr("Accept any certificate from this server's host, without checking it. Anyone "
+                                   "between you and the server could then read and change the traffic, API key "
+                                   "included."));
+    caRow->addWidget(connIgnoreCert_);
     form_->addRow(tr("Certificate:"), connCaRow_);
     connTestRow_ = new QWidget;
     auto* testRow = new QVBoxLayout(connTestRow_);
     testRow->setContentsMargins(0, 0, 0, 0);
-    auto* testBtn = new QPushButton(tr("Test connection"));
-    testBtn->setObjectName(QStringLiteral("testConnectionButton"));
-    testRow->addWidget(testBtn, 0, Qt::AlignLeft);
+    connTest_ = new QPushButton(tr("Test connection"));
+    connTest_->setObjectName(QStringLiteral("testConnectionButton"));
+    connTest_->setToolTip(tr("Asks the server for its models: they fill the Model list."));
+    testRow->addWidget(connTest_, 0, Qt::AlignLeft);
     connTestResult_ = new QLabel;
     connTestResult_->setObjectName(QStringLiteral("testConnectionResult"));
     connTestResult_->setWordWrap(true);
@@ -196,7 +199,7 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
     connTestResult_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     testRow->addWidget(connTestResult_);
     form_->addRow(QString(), connTestRow_);
-    connect(caBrowse, &QPushButton::clicked, this, [this] {
+    connect(connCaBrowse_, &QPushButton::clicked, this, [this] {
         const int i = customIndex(currentProvider());
         if (i < 0) return;
         const QString f = QFileDialog::getOpenFileName(this, tr("Certificate to trust"), QFileInfo(connCa_->text()).path(),
@@ -205,24 +208,13 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
         connCa_->setText(f);
         customs_[i].caFile = f;
     });
-    connect(testBtn, &QPushButton::clicked, this, [this, testBtn] {
-        const int i = customIndex(currentProvider());
-        if (i < 0) return;
-        const CustomEndpoint e = customs_[i];
-        testBtn->setEnabled(false);
-        setStatus(connTestResult_, tr("Asking %1\u2026").arg(connectionTestUrl(e)), settings::kHintStyle);
-        QPointer<ProviderTab> self(this);
-        QPointer<QPushButton> btn(testBtn);
-        spawnThread([self, btn, e] {
-            const ConnectionTestResult r = testConnection(e);
-            QMetaObject::invokeMethod(
-                uiAnchor(), [self, btn, r] {
-                    if (btn) btn->setEnabled(true);
-                    if (self) self->setStatus(self->connTestResult_, r.message, r.ok ? settings::kOkStyle : settings::kErrStyle);
-                },
-                Qt::QueuedConnection);
-        });
+    connect(connIgnoreCert_, &QCheckBox::toggled, this, [this](bool on) {
+        connCa_->setEnabled(!on);
+        connCaBrowse_->setEnabled(!on);
+        if (filling_) return;
+        if (const int i = customIndex(currentProvider()); i >= 0) customs_[i].ignoreCertificate = on;
     });
+    connect(connTest_, &QPushButton::clicked, this, &ProviderTab::testConnectionModels);
 
     auto* modelRow = new QHBoxLayout;
     model_ = new QComboBox;
@@ -259,11 +251,6 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
     status_->setOpenExternalLinks(true);
     status_->setTextInteractionFlags(Qt::TextBrowserInteraction);
     form_->addRow(QString(), status_);
-    // omc reads models.yml once per process (catalog_init); only its own TUI re-reads it
-    restartHint_ = new QLabel(tr("New or changed custom connections take effect after restarting the host."));
-    restartHint_->setWordWrap(true);
-    restartHint_->setStyleSheet(QString::fromLatin1(settings::kHintStyle));
-    form_->addRow(QString(), restartHint_);
     layout->addWidget(group);
 
     useOmcLogins_ = new QCheckBox(tr("Also use the logins of the omc command-line agent (~/.omc/agent)"));
@@ -320,10 +307,11 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
                 refreshModels();
             });
     });
-    discover_ = new QCheckBox(tr("Discover local model servers (Ollama, LM Studio, llama.cpp) — restart required"));
+    discover_ = new QCheckBox(tr("Discover local model servers (Ollama, LM Studio, llama.cpp)"));
     discover_->setObjectName(QStringLiteral("discoverLocalModels"));
     discover_->setChecked(cfg.discoverLocalModels);
-    discover_->setToolTip(tr("Looks for model servers on this machine when the host starts."));
+    discover_->setToolTip(tr("Looks for model servers on this machine as soon as the settings are saved, and lists "
+                             "their models with the others."));
     layout->addWidget(discover_);
     layout->addStretch();
     scroll->setWidget(content);
@@ -358,14 +346,6 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
         if (filling_) return;
         if (const int i = customIndex(currentProvider()); i >= 0) customs_[i].api = t;
     });
-    connect(connModels_, &QLineEdit::textEdited, this, [this](const QString& t) {
-        const int i = customIndex(currentProvider());
-        if (i < 0) return;
-        customs_[i].models.clear();
-        for (const QString& m : t.split(QLatin1Char(','), Qt::SkipEmptyParts))
-            if (!m.trimmed().isEmpty()) customs_[i].models << m.trimmed();
-        fillModelCombo();
-    });
     connect(connContext_, &QSpinBox::valueChanged, this, [this](int v) {
         if (filling_) return;
         if (const int i = customIndex(currentProvider()); i >= 0) customs_[i].contextWindow = v;
@@ -387,6 +367,7 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
         readAuthFile();
         refreshProviders();
         refreshModels();
+        if (customIndex(currentProvider()) >= 0) testConnectionModels();  // the server's own list
     });
 
     readAuthFile();
@@ -399,6 +380,36 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
 void ProviderTab::setStatus(QLabel* l, const QString& text, const char* style) {
     l->setStyleSheet(QString::fromLatin1(style));
     l->setText(text);
+}
+
+// Test connection: the server's answer, and its models in the Model list (what is typed there stays). The list is the
+// connection's from then on, the chosen model included even when the server does not list it.
+void ProviderTab::testConnectionModels() {
+    const int i = customIndex(currentProvider());
+    if (i < 0) return;
+    const CustomEndpoint e = customs_[i];
+    fetched_.insert(e.id);
+    connTest_->setEnabled(false);
+    setStatus(connTestResult_, tr("Asking %1\u2026").arg(connectionTestUrl(e)), settings::kHintStyle);
+    QPointer<ProviderTab> self(this);
+    spawnThread([self, e] {
+        const ConnectionTestResult r = testConnection(e);
+        QMetaObject::invokeMethod(
+            uiAnchor(), [self, id = e.id, r] {
+                if (!self) return;
+                self->connTest_->setEnabled(true);
+                const int at = self->customIndex(id);
+                if (at < 0) return;  // removed meanwhile
+                if (!r.models.isEmpty()) self->customs_[at].models = r.models;
+                if (self->currentProvider() != id) return;  // another provider shows now
+                self->setStatus(self->connTestResult_, r.message, r.ok ? settings::kOkStyle : settings::kErrStyle);
+                if (r.models.isEmpty()) return;
+                self->wantedModel_ = self->modelKey();  // what is typed or chosen stays
+                self->fillModelCombo();
+                self->fillThinkingCombo();
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 // ---------------------------------------------------------------- data
@@ -523,6 +534,9 @@ void ProviderTab::onProviderChanged() {
     updateAccountRow();
     fillModelCombo();
     fillThinkingCombo();
+    // a connection that lists no model yet: its server's list, once per dialog
+    if (const int i = customIndex(currentProvider()); i >= 0 && customs_[i].models.isEmpty() && !fetched_.contains(customs_[i].id))
+        testConnectionModels();
 }
 
 void ProviderTab::fillModelCombo() {
@@ -552,10 +566,13 @@ void ProviderTab::fillModelCombo() {
     filling_ = false;
 
     const bool custom = customIndex(p) >= 0;
+    model_->lineEdit()->setPlaceholderText(custom ? tr("The model's name: type it, or press Test connection to list them")
+                                                  : tr("Automatic: the first model you have access to"));
     if (!ids.isEmpty())
         setStatus(status_, tr("%n model(s) available.", nullptr, int(ids.size())), settings::kHintStyle);
     else if (custom)
-        setStatus(status_, tr("List the model ids this connection serves above."), settings::kHintStyle);
+        setStatus(status_, tr("Type the model's name under Model, or press Test connection to list the server's."),
+                  settings::kHintStyle);
     else
         setStatus(status_, tr("No models listed for this provider yet: log in or save an API key, then press Refresh."),
                   settings::kHintStyle);
@@ -612,13 +629,12 @@ void ProviderTab::updateConnectionRows() {
     const bool custom = i >= 0;
     form_->setRowVisible(apiBase_, custom);
     form_->setRowVisible(apiType_, custom);
-    form_->setRowVisible(connModels_, custom);
     form_->setRowVisible(connContext_, custom);
     form_->setRowVisible(connMaxTokens_, custom);
     form_->setRowVisible(connCaRow_, custom);
     form_->setRowVisible(connTestRow_, custom);
     connTestResult_->clear();
-    restartHint_->setVisible(custom);
+    connTest_->setEnabled(true);
     removeConn_->setEnabled(custom);
     saveKey_->setVisible(!custom);
     filling_ = true;
@@ -627,10 +643,10 @@ void ProviderTab::updateConnectionRows() {
         apiBase_->setText(e.baseUrl);
         if (apiType_->findText(e.api) < 0 && !e.api.isEmpty()) apiType_->addItem(e.api);
         apiType_->setCurrentText(e.api.isEmpty() ? connectionApis().first() : e.api);
-        connModels_->setText(e.models.join(QStringLiteral(", ")));
         connContext_->setValue(e.contextWindow);
         connMaxTokens_->setValue(e.maxTokens);
         connCa_->setText(e.caFile);
+        connIgnoreCert_->setChecked(e.ignoreCertificate);
         key_->setText(e.apiKey);
         key_->setPlaceholderText(tr("API key for this endpoint (leave empty for local servers)"));
     } else {
@@ -707,7 +723,7 @@ void ProviderTab::addConnection() {
         wantedProvider_ = id;
         wantedModel_.clear();
         fillProviderCombo();
-        connModels_->setFocus();
+        model_->setFocus();
         dlg->accept();
     });
     dlg->open();
@@ -726,6 +742,16 @@ void ProviderTab::removeConnection() {
     fillProviderCombo();
 }
 
+// A connection's models as saved: the ones listed for it, and the model chosen in the Model list when it is one of its
+// own (typed by hand, it may be missing from the server's list).
+QStringList ProviderTab::savedModels(const CustomEndpoint& e) const {
+    QStringList models = e.models;
+    const QString key = modelKey(), prefix = e.id + QLatin1Char('/');
+    if (key.startsWith(prefix) && key.size() > prefix.size() && !models.contains(key.mid(prefix.size())))
+        models.prepend(key.mid(prefix.size()));
+    return models;
+}
+
 QString ProviderTab::validate() const {
     QSet<QString> ids;
     for (const CustomEndpoint& e : customs_) {
@@ -739,7 +765,10 @@ QString ProviderTab::validate() const {
         const QUrl u(e.baseUrl);
         if (!u.isValid() || u.scheme().isEmpty() || u.host().isEmpty())
             return tr("Custom connection \"%1\" needs a base URL such as https://api.example.com/v1.").arg(e.id);
-        if (e.models.isEmpty()) return tr("Custom connection \"%1\" lists no models.").arg(e.id);
+        if (savedModels(e).isEmpty())
+            return tr("Custom connection \"%1\" has no model: type its name under Model, or press Test connection to "
+                      "list the server's.")
+                .arg(e.id);
     }
     return {};
 }
@@ -752,6 +781,7 @@ void ProviderTab::apply(RikuganConfig& c) const {
     c.useExternalLogins = useExternal_->isChecked();
     c.discoverLocalModels = discover_->isChecked();
     c.customEndpoints = customs_;
+    for (CustomEndpoint& e : c.customEndpoints) e.models = savedModels(e);
 }
 
 // ---------------------------------------------------------------- keys and logins

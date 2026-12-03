@@ -38,7 +38,7 @@ Q_SIGNALS:
     void dismissed();                                // "Not now", or a step that ends without a model
 
 private:
-    enum Page { Choose, SignIn, ApiKey, Local, PickModel, Restart };
+    enum Page { Choose, SignIn, ApiKey, Local, PickModel };
 
     void show(Page page);
     void buildChoose();
@@ -46,7 +46,6 @@ private:
     void buildApiKey();
     void buildLocal();
     void buildPickModel();
-    void buildRestart();
     void fillSignIn();
     void fillModels();
     void waitForModels(const QString& provider);
@@ -72,7 +71,7 @@ private:
     QLabel* keyStatus_ = nullptr;
     QComboBox* localKind_ = nullptr;
     QLineEdit* localUrl_ = nullptr;
-    QLineEdit* localModels_ = nullptr;
+    QComboBox* localModels_ = nullptr;
     QLabel* localStatus_ = nullptr;
     QVBoxLayout* modelRows_ = nullptr;
     QLabel* modelNote_ = nullptr;

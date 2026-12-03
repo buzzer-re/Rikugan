@@ -9,6 +9,8 @@
 #include <QTabWidget>
 #include <QVBoxLayout>
 
+#include "common/agent/Databases.h"
+#include "common/agent/DbContext.h"
 #include "common/agent/HostMcp.h"
 #include "common/config/RikuganConfig.h"
 #include "common/omc/AgentHome.h"
@@ -93,8 +95,9 @@ void SettingsDialog::Impl::accept() {
     }
     RikuganConfig::instance() = c;
     HostMcp::instance().setUrlOverride(c.hostMcpUrl);
-    AgentHome::writeModelsYaml();
+    AgentHome::applyProviderSettings();
     AgentHome::syncSkills();
+    for (const std::shared_ptr<DbContext>& db : databases::all()) AgentHome::syncHostSkills(db->scratchDir(), db->host->hostName());
     if (c.useOmcLogins && !hadOmcLogins)
         ServiceSession::get()->post([](OmcSession&) { AuthSync::run(); });  // file work, off the UI thread
     Q_EMIT q->settingsChanged();

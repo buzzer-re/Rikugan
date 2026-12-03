@@ -19,6 +19,8 @@ struct CustomEndpoint {
     int maxTokens = 0;
     // A PEM file (the server's self-signed certificate or its private CA) trusted for HTTPS, on top of the system's.
     QString caFile{};
+    // The server's certificate is not checked at all (its host's HTTPS connections accept any certificate).
+    bool ignoreCertificate = false;
 };
 
 struct RikuganConfig {

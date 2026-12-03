@@ -35,7 +35,7 @@ QStringList modelNames(const QByteArray& body) {
 
 QString certificateAdvice() {
     return QObject::tr("If the server uses a self-signed certificate or a private CA, choose that certificate under "
-                       "Certificate.");
+                       "Certificate, or tick Ignore certificate.");
 }
 
 }  // namespace
@@ -74,7 +74,9 @@ ConnectionTestResult testConnection(const CustomEndpoint& e) {
                      QStringLiteral("\n%{http_code}"), QStringLiteral("--max-time"), QString::number(kMaxSeconds),
                      QStringLiteral("--connect-timeout"), QStringLiteral("6"), QStringLiteral("-H"),
                      QLatin1Char('@') + headers.fileName()};
-    if (!e.caFile.isEmpty()) {
+    if (e.ignoreCertificate) {
+        args << QStringLiteral("--insecure");
+    } else if (!e.caFile.isEmpty()) {
         const QString ca = expandHome(e.caFile);
         if (!QFile::exists(ca)) return {false, QObject::tr("The certificate file %1 does not exist.").arg(e.caFile)};
         args << QStringLiteral("--cacert") << ca;
@@ -126,7 +128,9 @@ ConnectionTestResult testConnection(const CustomEndpoint& e) {
         if (names.isEmpty()) return {true, QObject::tr("Connected: %1 answered (HTTP %2).").arg(host).arg(status)};
         QStringList shown = names.mid(0, 6);
         if (names.size() > shown.size()) shown << QObject::tr("and %n more", nullptr, int(names.size() - shown.size()));
-        return {true, QObject::tr("Connected: %1 lists %n model(s): %2.", nullptr, int(names.size())).arg(host, shown.join(QStringLiteral(", ")))};
+        return {true,
+                QObject::tr("Connected: %1 lists %n model(s): %2.", nullptr, int(names.size())).arg(host, shown.join(QStringLiteral(", "))),
+                names};
     }
     if (status == 401 || status == 403)
         return {false, QObject::tr("%1 answered but refused the API key (HTTP %2).").arg(host).arg(status)};

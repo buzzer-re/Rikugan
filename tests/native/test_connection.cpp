@@ -1,6 +1,11 @@
 // Settings' "Test connection" for a custom connection against a local model server (HTTP and HTTPS with a
 // self-signed certificate): the model list of each API kind with its key, and in plain words a refused key, a wrong
-// base URL, nothing listening and an untrusted certificate, which the connection's own certificate fixes.
+// base URL, nothing listening and an untrusted certificate, which the connection's own certificate or "Ignore
+// certificate" fixes. Then the chat itself: prompts to the mock model through an HTTPS relay with that certificate
+// follow the connection's certificate settings as soon as they are applied, without a restart.
+#include <atomic>
+#include <memory>
+
 #include <QProcess>
 #include <QTcpServer>
 #include <QTemporaryDir>
@@ -8,6 +13,9 @@
 
 #include "TestEnv.h"
 #include "common/config/ConnectionTest.h"
+#include "common/config/Paths.h"
+#include "common/omc/AgentHome.h"
+#include "common/omc/OmcSession.h"
 #include "common/util/Files.h"
 
 namespace {
@@ -34,10 +42,11 @@ YO3/1zX4xhQeaVgZ0JFORfrcfa3Ztg8fxE6fjoZz/5CLKrDKhdZ3wLxl
 )";
 
 // The model lists of OpenAI-compatible servers (Bearer key), Anthropic (x-api-key plus anthropic-version) and
-// Ollama (no key); everything else is 404. Prints its HTTP and HTTPS ports.
+// Ollama (no key); everything else is 404. A third listener relays HTTPS to the mock model server (argv[3]). Prints
+// its HTTP, HTTPS and relay ports.
 const char kServer[] = R"PY(
-import http.server, json, ssl, sys, threading
-cert, key = sys.argv[1], sys.argv[2]
+import http.server, json, socket, ssl, sys, threading
+cert, key, mock = sys.argv[1], sys.argv[2], int(sys.argv[3])
 KEY = 'the-key'
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -70,9 +79,49 @@ ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(cert, key)
 tls.socket = ctx.wrap_socket(tls.socket, server_side=True)
 threading.Thread(target=tls.serve_forever, daemon=True).start()
-print(plain.server_address[1], tls.server_address[1], flush=True)
+def pipe(a, b):
+    try:
+        while True:
+            d = a.recv(65536)
+            if not d:
+                break
+            b.sendall(d)
+    except OSError:
+        pass
+    for s in (a, b):
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+def relay_one(c):
+    try:
+        c = ctx.wrap_socket(c, server_side=True)
+    except (OSError, ssl.SSLError):
+        c.close()
+        print('rejected', flush=True)
+        return
+    u = socket.create_connection(('127.0.0.1', mock))
+    threading.Thread(target=pipe, args=(u, c), daemon=True).start()
+    pipe(c, u)
+relay = socket.socket()
+relay.bind(('127.0.0.1', 0))
+relay.listen(16)
+def accept():
+    while True:
+        c, _ = relay.accept()
+        threading.Thread(target=relay_one, args=(c,), daemon=True).start()
+threading.Thread(target=accept, daemon=True).start()
+print(plain.server_address[1], tls.server_address[1], relay.getsockname()[1], flush=True)
 plain.serve_forever()
 )PY";
+
+// A session's events are not needed: the relay tells whether a handshake was refused.
+class NoFrames : public rk::OmcListener {
+public:
+    void onFrame(std::string_view, const std::string&) override {}
+    void onHostToolCall(const QJsonObject&) override {}
+    void onHostToolCancel(const QString&) override {}
+};
 
 }  // namespace
 
@@ -81,7 +130,46 @@ class ConnectionTestTest : public QObject {
 
     QTemporaryDir dir_;
     QProcess server_;
-    int http_ = 0, https_ = 0, closed_ = 0;
+    int http_ = 0, https_ = 0, relay_ = 0, closed_ = 0;
+
+    // One prompt to the mock model through the HTTPS relay: "completed: <text>", or "certificate" when the relay saw
+    // omc refuse its certificate (omc retries that quietly with a backoff, so the first refusal ends the run).
+    QString chatThroughRelay() {
+        server_.readAll();  // refusals of an earlier run
+        int refused = 0;
+        rk::OmcOptions o;
+        o.cwd = rk::paths::scratchDir("tls-test");
+        o.model = QStringLiteral("tlsmock/mock-1");
+        o.builtinTools = {"read"};
+        o.noSession = true;
+        auto s = rk::OmcSession::open(o, std::make_shared<NoFrames>());
+        auto out = std::make_shared<rk::OmcSession::PromptOutcome>();
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        s->post([out, done](rk::OmcSession& ss) {
+            *out = ss.prompt(QStringLiteral("say:over tls"));
+            *done = true;
+        });
+        rktest::waitFor(
+            [&] {
+                refused += int(server_.readAll().count("rejected"));
+                return done->load() || refused > 0;
+            },
+            30000);
+        const QString result = done->load() ? out->status + QStringLiteral(": ") + out->lastText.trimmed()
+                               : refused      ? QStringLiteral("certificate")
+                                              : QStringLiteral("no answer");
+        s->abort();
+        rktest::waitFor([&] { return done->load(); }, 20000);
+        s->closeAndWait(10000);
+        return result;
+    }
+
+    // The config's provider settings in effect, as Settings' OK applies them
+    static bool applyNow() {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        rk::AgentHome::applyProviderSettings([done] { *done = true; });
+        return rktest::waitFor([&] { return done->load(); }, 30000);
+    }
 
 private Q_SLOTS:
     void initTestCase() {
@@ -90,13 +178,15 @@ private Q_SLOTS:
         QVERIFY(rk::writeFileAtomic(dir_.filePath("key.pem"), kKey));
         QVERIFY(rk::writeFileAtomic(dir_.filePath("server.py"), kServer));
         server_.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-        server_.start(rktest::python(), {"-I", dir_.filePath("server.py"), dir_.filePath("cert.pem"), dir_.filePath("key.pem")});
+        server_.start(rktest::python(), {"-I", dir_.filePath("server.py"), dir_.filePath("cert.pem"), dir_.filePath("key.pem"),
+                                         QString::number(rktest::env().port)});
         QVERIFY(server_.waitForStarted(10000));
         QVERIFY(server_.waitForReadyRead(60000));  // a Python start can take seconds on a busy CI runner
         const QList<QByteArray> ports = server_.readLine().trimmed().split(' ');
-        QCOMPARE(ports.size(), 2);
+        QCOMPARE(ports.size(), 3);
         http_ = ports[0].toInt();
         https_ = ports[1].toInt();
+        relay_ = ports[2].toInt();
         QTcpServer probe;  // a port nothing listens on
         QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
         closed_ = probe.serverPort();
@@ -111,20 +201,23 @@ private Q_SLOTS:
         QTest::addColumn<QString>("api");
         QTest::addColumn<QString>("base");  // %1 HTTP port, %2 HTTPS port, %3 a port nothing listens on
         QTest::addColumn<QString>("key");
-        QTest::addColumn<QString>("ca");    // "cert": the server's certificate
+        QTest::addColumn<QString>("ca");    // "cert": the server's certificate, "ignore": none checked
         QTest::addColumn<bool>("ok");
         QTest::addColumn<QString>("says");
+        QTest::addColumn<QStringList>("models");
         const QString oa = QStringLiteral("openai-completions");
-        QTest::newRow("models") << oa << "http://127.0.0.1:%1/ok/v1/" << "the-key" << "" << true << "lists 2 model(s): m1, m2.";
-        QTest::newRow("refused key") << oa << "http://127.0.0.1:%1/ok/v1" << "other" << "" << false << "refused the API key (HTTP 401)";
-        QTest::newRow("anthropic") << "anthropic-messages" << "http://127.0.0.1:%1/anthropic" << "the-key" << "" << true << "claude-x";
-        QTest::newRow("ollama") << "ollama-chat" << "http://127.0.0.1:%1/ollama" << "" << "" << true << "llama3";
-        QTest::newRow("wrong base URL") << oa << "http://127.0.0.1:%1/v2" << "the-key" << "" << false << "/v2/models does not exist (HTTP 404)";
-        QTest::newRow("nothing listening") << oa << "http://127.0.0.1:%3/v1" << "" << "" << false << "Cannot connect to 127.0.0.1:%3";
-        QTest::newRow("untrusted certificate") << oa << "https://127.0.0.1:%2/ok/v1" << "the-key" << "" << false << "its certificate is not trusted";
-        QTest::newRow("trusted certificate") << oa << "https://127.0.0.1:%2/ok/v1" << "the-key" << "cert" << true << "m1, m2";
-        QTest::newRow("missing certificate") << oa << "https://127.0.0.1:%2/ok/v1" << "the-key" << "missing" << false << "does not exist";
-        QTest::newRow("not a URL") << oa << "127.0.0.1:%1/v1" << "" << "" << false << "Enter a base URL";
+        const QStringList none, m12{"m1", "m2"};
+        QTest::newRow("models") << oa << "http://127.0.0.1:%1/ok/v1/" << "the-key" << "" << true << "lists 2 model(s): m1, m2." << m12;
+        QTest::newRow("refused key") << oa << "http://127.0.0.1:%1/ok/v1" << "other" << "" << false << "refused the API key (HTTP 401)" << none;
+        QTest::newRow("anthropic") << "anthropic-messages" << "http://127.0.0.1:%1/anthropic" << "the-key" << "" << true << "claude-x" << QStringList{"claude-x"};
+        QTest::newRow("ollama") << "ollama-chat" << "http://127.0.0.1:%1/ollama" << "" << "" << true << "llama3" << QStringList{"llama3"};
+        QTest::newRow("wrong base URL") << oa << "http://127.0.0.1:%1/v2" << "the-key" << "" << false << "/v2/models does not exist (HTTP 404)" << none;
+        QTest::newRow("nothing listening") << oa << "http://127.0.0.1:%3/v1" << "" << "" << false << "Cannot connect to 127.0.0.1:%3" << none;
+        QTest::newRow("untrusted certificate") << oa << "https://127.0.0.1:%2/ok/v1" << "the-key" << "" << false << "its certificate is not trusted" << none;
+        QTest::newRow("trusted certificate") << oa << "https://127.0.0.1:%2/ok/v1" << "the-key" << "cert" << true << "m1, m2" << m12;
+        QTest::newRow("ignored certificate") << oa << "https://127.0.0.1:%2/ok/v1" << "the-key" << "ignore" << true << "m1, m2" << m12;
+        QTest::newRow("missing certificate") << oa << "https://127.0.0.1:%2/ok/v1" << "the-key" << "missing" << false << "does not exist" << none;
+        QTest::newRow("not a URL") << oa << "127.0.0.1:%1/v1" << "" << "" << false << "Enter a base URL" << none;
     }
 
     void reportsWhatTheServerSays() {
@@ -134,6 +227,7 @@ private Q_SLOTS:
         QFETCH(QString, ca);
         QFETCH(bool, ok);
         QFETCH(QString, says);
+        QFETCH(QStringList, models);
         auto ports = [&](QString s) { return s.replace("%1", QString::number(http_)).replace("%2", QString::number(https_)).replace("%3", QString::number(closed_)); };
         rk::CustomEndpoint e;
         e.id = QStringLiteral("private");
@@ -142,9 +236,40 @@ private Q_SLOTS:
         e.apiKey = key;
         if (ca == QLatin1String("cert")) e.caFile = dir_.filePath("cert.pem");
         else if (ca == QLatin1String("missing")) e.caFile = dir_.filePath("missing.pem");
+        else if (ca == QLatin1String("ignore")) e.ignoreCertificate = true;
         const rk::ConnectionTestResult r = rk::testConnection(e);
         QVERIFY2(r.message.contains(ports(says)), qPrintable(r.message));
         QCOMPARE(r.ok, ok);
+        QCOMPARE(r.models, models);
+    }
+
+    // The chat's own requests: refused while the relay's certificate is unknown, then accepted with the certificate,
+    // then with "Ignore certificate", then refused again, each as soon as the settings are applied.
+    void chatRequestsFollowTheCertificateSettings() {
+        const rk::RikuganConfig original = rk::RikuganConfig::instance();
+        rk::RikuganConfig& cfg = rk::RikuganConfig::instance();
+        const auto restore = qScopeGuard([&] {
+            cfg = original;
+            applyNow();
+        });
+        cfg.customEndpoints << rk::CustomEndpoint{"tlsmock", QStringLiteral("https://127.0.0.1:%1/v1").arg(relay_),
+                                                  "openai-completions", "MOCK_KEY", {"mock-1"}};
+        rk::CustomEndpoint& e = cfg.customEndpoints.last();
+        QVERIFY(applyNow());
+        QCOMPARE(chatThroughRelay(), QStringLiteral("certificate"));
+
+        e.caFile = dir_.filePath("cert.pem");
+        QVERIFY(applyNow());
+        QCOMPARE(chatThroughRelay(), QStringLiteral("completed: over tls"));
+
+        e.caFile.clear();
+        e.ignoreCertificate = true;
+        QVERIFY(applyNow());
+        QCOMPARE(chatThroughRelay(), QStringLiteral("completed: over tls"));
+
+        e.ignoreCertificate = false;
+        QVERIFY(applyNow());
+        QCOMPARE(chatThroughRelay(), QStringLiteral("certificate"));
     }
 };
 
