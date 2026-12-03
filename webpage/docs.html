@@ -367,10 +367,10 @@ cd Rikugan && ./build.sh && ./install.sh --from dist      # Windows: .\build.ps1
   <li><strong>Account</strong> &mdash; <strong>Log in</strong> opens the browser for OAuth (the login sheet shows the link too, with a device code when the provider uses one). <strong>Log out</strong> removes the stored login or key. If the browser runs on another machine (IDA in a VM, a remote desktop), it can't come back to Rikugan. Copy the address it ended on, or the code the page shows, into the box under the link and click Continue.</li>
   <li><strong>API Key</strong> &mdash; paste a key and press <strong>Save key</strong> instead of logging in.</li>
   <li><strong>Model</strong> and <strong>Thinking</strong> &mdash; the selected provider's models, listed once it is connected (<strong>Refresh</strong> reloads them). Leave the model empty to use the first one you have access to. The model pill in the composer switches the model of the current chat.</li>
-  <li><strong>+ / &minus;</strong> &mdash; add or remove a custom connection: any OpenAI-compatible (completions or responses), Anthropic-messages or Ollama endpoint, with its base URL, key and model ids, and optionally its <strong>Context window</strong> and <strong>Max output</strong> (Default keeps omc's 128k; set them for a local server with a larger or smaller window). New or changed connections take effect after restarting the host. A private server with a self-signed certificate or a company CA works once you choose that certificate under Certificate, and certificates stay checked everywhere else. Test connection asks the server for its model list and says what went wrong if it can't: a host it can't reach, an untrusted certificate, a refused key or a wrong base URL.</li>
+  <li><strong>+ / &minus;</strong> &mdash; add or remove a custom connection: any OpenAI-compatible (completions or responses), Anthropic-messages or Ollama endpoint, with its base URL and key, and optionally its <strong>Context window</strong> and <strong>Max output</strong> (Default keeps omc's 128k; set them for a local server with a larger or smaller window). Its <strong>Model</strong> list is filled from the server by <strong>Test connection</strong> (and when a new connection has none yet), and you can type a name the server does not list. A private server with a self-signed certificate or a company CA works once you choose that certificate under Certificate, or tick <strong>Ignore certificate</strong> to accept any certificate from that server alone. Certificates stay checked everywhere else, and chats and Test connection follow the same choice. Test connection says what went wrong if it can't reach the server: a host it can't reach, an untrusted certificate, a refused key or a wrong base URL. Every change applies when you press OK, without restarting the host.</li>
   <li><strong>Also use the logins of the omc command-line agent</strong> &mdash; if you use omc outside Rikugan (<code>~/.omc/agent</code>), the providers you logged into there are copied to Rikugan and refreshed OAuth tokens stay in step. Keys added in Rikugan are never copied back and nothing is deleted.</li>
   <li><strong>Use my Claude Code / Codex login</strong> &mdash; shares the subscription you are signed in to in Claude Code (<code>~/.claude/.credentials.json</code>, or the macOS keychain) or the Codex CLI (<code>~/.codex/auth.json</code>). Rikugan asks you to confirm first, with links to each provider's terms: using a subscription outside its own tool may be against them. Refreshed tokens are written back so both tools keep working; an API key or another account's login in Rikugan is left alone.</li>
-  <li><strong>Discover local model servers</strong> &mdash; find Ollama, LM Studio or llama.cpp on this machine (takes effect after a restart).</li>
+  <li><strong>Discover local model servers</strong> &mdash; find Ollama, LM Studio or llama.cpp on this machine. It looks as soon as you press OK, and turning it off removes their models.</li>
 </ul>
 <p>Logins and keys are stored in <code>~/.rikugan/omc/agent/auth.json</code> (mode 0600).</p>
 
@@ -467,11 +467,11 @@ cd Rikugan && ./build.sh && ./install.sh --from dist      # Windows: .\build.ps1
     <tr><td><code>/driver-analysis</code></td><td>Windows kernel drivers &mdash; DriverEntry, dispatch table, IOCTL handlers</td></tr>
     <tr><td><code>/ctf</code></td><td>Capture-the-flag challenges &mdash; find the flag efficiently</td></tr>
     <tr><td><code>/generic-re</code></td><td>General-purpose binary understanding</td></tr>
-    <tr><td><code>/ida-scripting</code></td><td>IDAPython API reference for writing scripts</td></tr>
-    <tr><td><code>/binja-scripting</code></td><td>Binary Ninja Python API reference</td></tr>
+    <tr><td><code>/idapython</code></td><td>IDAPython for scripts, every function checked against IDA 9 (IDA only)</td></tr>
+    <tr><td><code>/binaryapi</code></td><td>Binary Ninja's Python API for scripts, every function checked (Binary Ninja only)</td></tr>
     <tr><td><code>/modify</code></td><td>Binary modification (starts <code>/modify</code> exploration mode)</td></tr>
-    <tr><td><code>/smart-patch-ida</code></td><td>IDA-specific binary patching</td></tr>
-    <tr><td><code>/smart-patch-binja</code></td><td>Binary Ninja-specific binary patching</td></tr>
+    <tr><td><code>/smart-patch-ida</code></td><td>IDA-specific binary patching (IDA only)</td></tr>
+    <tr><td><code>/smart-patch-binja</code></td><td>Binary Ninja-specific binary patching (Binary Ninja only)</td></tr>
   </table>
 </div>
 

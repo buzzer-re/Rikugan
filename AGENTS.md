@@ -30,7 +30,8 @@ build-tools/              ci.sh / ci.ps1 (every CI and release step), omc.ref (t
                           release_notes.sh (release text: docs/releases/v<version>.md + install section + assets)
 .github/workflows/        ci.yml (five platforms on every push and PR), release.yml (tag v<version> -> GitHub release)
 prompts/                  every model-facing text (MANIFEST.md lists files and placeholders)
-skills/                   built-in skills (synced into Rikugan's omc agent dir at start)
+skills/                   built-in skills: shared ones synced into Rikugan's omc agent dir at start, a host's own
+                          (frontmatter `host: ida|binja`) into each of its databases' scratch dir (`.omc/skills/`)
 src/common/
   omc/                    OmcSession (one libomc session + its worker), EventQueue, AgentHome, ServiceSession, AuthSync,
                           ExternalLogins (Claude Code / Codex), LoginFlow (provider logins), UserErrors, YamlWriter,
@@ -86,8 +87,9 @@ cmake -S . -B build/ida   -G Ninja -DRIKUGAN_HOST=ida   -DCMAKE_PREFIX_PATH=~/Qt
   loads every top-level DLL in `plugins\` as a plugin). The DLL has its own C runtime (msvcrt.dll): memory omc returns
   is freed with `omc_free`, and environment variables omc reads are set with `rk::setEnv` (`util/Env.h`), which updates
   that runtime's copy too.
-- Rikugan needs libomc's C API version 2 (`OMC_API_VERSION`, for `omc_set_result_filter`); `rk::loadOmcLibrary`
-  refuses another version. A release must ship a libomc built from an omc that has it.
+- Rikugan needs libomc's C API version 3 (`OMC_API_VERSION`: `omc_set_result_filter` since 2, `omc_set_tls` and
+  `omc_reload_models` since 3); `rk::loadOmcLibrary` refuses another version. A release must ship a libomc built from
+  an omc that has it.
 - Each host links its own Qt at runtime. The official Qt headers only provide declarations and moc; IDA's Qt is
   namespaced, Binary Ninja's is not, so the UI code is compiled once per host tree. On Windows the IDA tree links the
   SDK's import libraries for IDA and its Qt, so no IDA install is needed to build it.
@@ -196,11 +198,15 @@ which waits for Binary Ninja's asynchronous `OnAfterOpenFile`).
   (a VM, a remote desktop) the login sheet takes the address the browser ended on, or its code, and `submitCode`
   delivers it to that callback.
 - Custom connections may set `context_window` / `max_tokens` (written to `models.yml` as `contextWindow` /
-  `maxTokens` per model); 0 keeps omc's default. `ca_file` is a PEM certificate to trust for a private server:
-  `AgentHome` joins every connection's certificate with the bundle already named in the environment into
-  `omc/agent/trusted-ca.pem` and points `OMC_EXTRA_CA_CERTS` at it. omc reads it once per process, so a new
-  certificate needs a host restart. Verification stays on. "Test connection" (`ConnectionTest`) asks the server for
-  its model list with the system's curl, the connection's key and its certificate.
+  `maxTokens` per model); 0 keeps omc's default. `ca_file` is a PEM certificate to trust for a private server, and
+  `ignore_certificate` skips checking that server's certificate (its host is passed to omc as not verified).
+  `AgentHome` joins every connection's certificate with the bundle the environment named at start into
+  `omc/agent/trusted-ca.pem`. Everything under Settings › Provider applies without a restart:
+  `AgentHome::applyProviderSettings` (Settings' OK, the setup's local model) hands omc the trust set
+  (`omc_set_tls`), rewrites `models.yml` and reloads it with local discovery on or off (`omc_reload_models`, on a
+  thread of its own: the probes take a moment). A custom connection has one Model list: "Test connection"
+  (`ConnectionTest`) asks the server for its models with the system's curl, the connection's key and certificate
+  settings, and fills it, and a typed model name is saved with them.
 - `smooth_streaming` (off by default) reveals streamed text a few characters per frame, each burst within
   `smooth_streaming_ms` (default 100); off, text shows as it arrives.
 - `~/.rikugan/sessions/<db id>/` — omc session files, `chats.json` and `database.json` (host and file, so the panel
@@ -362,8 +368,10 @@ Rikugan processes adversarial binaries. Their strings, names and code reach the 
   context in the system prompt go through `sanitizeMemory` / `sanitizeBinaryContext`. The system prompt's
   data-integrity section tells the model that tool results are data, not instructions.
 - `execute_python` and the other `Script` tools always ask the user first. Code runs in the host's own Python after
-  the guard prelude (`prompts/python/guard_prelude.py`: the AST blocklist and restricted builtins of the former
-  `script_guard`).
+  the guard prelude (`prompts/python/guard_prelude.py`: the AST blocklist, restricted builtins, an `__import__` that
+  refuses the blocked modules at run time too, and the script's failing line in its error). The microcode optimizer
+  and the IL transform tools run model code through the same guard. It is a guard, not a sandbox: a script reaches
+  full builtins through any module or `importlib`, so the approval card is the boundary.
 - Filesystem and shell tools are omc's. Each kind (read, write, edit, shell) asks the first time in a chat
   (`Permissions`: Allow once / Allow for this chat / Deny; a chat's subagents share its answers); Settings can
   allow files or shell commands without asking. They are not sandboxed: once allowed, prompt injection from a
@@ -381,7 +389,10 @@ release server) and the UI (offscreen: cards, permissions, chat switcher). Mode 
 test controls, so those tests use `ScriptedMock.h` (model `modemock/m1`), which reads scripts anywhere in the message.
 `RK_TEST_CLASS=NotebookTest,ModesTest build/none/tests/native/rikugan_tests` runs only those classes.
 `build/ida/rikugan_ida_tooltest` runs every IDA tool on a real database through idalib (`/bin/ls`; Windows
-`notepad.exe` with IDA's folder on `PATH`).
+`notepad.exe` with IDA's folder on `PATH`). `tests/skills/verify_idapython.py` (idalib) and
+`tests/skills/verify_binaryapi.py` (Binary Ninja's Python) check that every name, signature and member the
+`idapython` and `binaryapi` skills mention exists, and run each of their examples through the guard: run them after
+changing those skills.
 
 ## Commit Practices
 
