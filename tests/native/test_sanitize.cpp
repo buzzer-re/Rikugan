@@ -394,7 +394,12 @@ private Q_SLOTS:
             "from subprocess import Popen",                           // 9
             "os.spawnxyz(0)",                                         // 10
             "print('exec' in __builtins__, 'len' in __builtins__)",  // 11
-            "import sys\nprint('out')\nraise KeyError('k')",          // 12 (__import__ is removed)
+            "import sys\nprint('out')\nraise KeyError('k')",          // 12 (imports work)
+            "import json\nprint(json.dumps([1]))",                    // 13
+            "m = 'sub' + 'process'\nimp = __builtins__.get('__import__')\nimp(m)",  // 14 (refused at run time too)
+            "from os import system",                                  // 15
+            "from os import path\nprint(callable(path.join))",        // 16
+            "def f():\n    return 1 / 0\n\nf()",                      // 17 (the line it came from)
         };
         const char* driver =
             "import json, sys\n"
@@ -422,7 +427,7 @@ private Q_SLOTS:
         const QJsonValue none(QJsonValue::Null);
         check(0, "stdout:\nhello\n", none);
         check(1, "", QStringLiteral("Blocked — import of disallowed module 'subprocess'"));
-        check(2, "stderr:\nValueError: oops\n", none);
+        check(2, "stderr:\nValueError: oops\n  at line 1: raise ValueError('oops')\n", none);
         check(3, "(no output)", none);
         check(4, "stdout:\n3\n", none);
         check(5, "", QStringLiteral("Blocked — call to disallowed 'os.system()'"));
@@ -432,7 +437,12 @@ private Q_SLOTS:
         check(9, "", QStringLiteral("Blocked — import from disallowed module 'subprocess'"));
         check(10, "", QStringLiteral("Blocked — call to disallowed 'os.spawnxyz()'"));
         check(11, "stdout:\nFalse True\n", none);
-        QVERIFY(r.at(12).toObject().value("output").toString().startsWith("stderr:\nImportError: "));
+        check(12, "stdout:\nout\n\nstderr:\nKeyError: 'k'\n  at line 3: raise KeyError('k')\n", none);
+        check(13, "stdout:\n[1]\n", none);
+        check(14, "stderr:\nImportError: Blocked — import of disallowed module 'subprocess'\n  at line 3: imp(m)\n", none);
+        check(15, "", QStringLiteral("Blocked — import of disallowed 'os.system'"));
+        check(16, "stdout:\nTrue\n", none);
+        check(17, "stderr:\nZeroDivisionError: division by zero\n  at line 2: return 1 / 0\n", none);
     }
 };
 

@@ -98,7 +98,7 @@ void mcp(ChatSession& chat) {
 void doctor(ChatSession& chat) {
     std::shared_ptr<DbContext> db = chat.db();
     const int tools = int(db->registry.visible(chat.context()->profile, db->host->hasDecompiler()).size());
-    const int skills = int(listSkills().size());
+    const int skills = int(listSkills(db->scratchDir()).size());
     const bool decomp = db->host->hasDecompiler();
     const QString dbPath = db->host->databasePath();
     QPointer<ChatSession> self(&chat);
@@ -185,14 +185,14 @@ QString describeGoal(const QJsonObject& g) {
 }
 
 // Commands that run a job on the chat's session (a mode, /undo, /doctor, a new or resumed goal, a skill with a mode).
-bool startsJob(const QString& cmd, const QString& rest) {
+bool startsJob(const QString& cmd, const QString& rest, const QString& scratchDir) {
     static const QStringList jobs{"plan", "explore", "modify", "research", "undo", "doctor"};
     if (jobs.contains(cmd)) return true;
     if (cmd == QLatin1String("goal")) {
         static const QStringList side{"show", "pause", "drop", "clear"};
         return !rest.isEmpty() && !side.contains(rest.section(QLatin1Char(' '), 0, 0));
     }
-    for (const SkillInfo& s : listSkills())
+    for (const SkillInfo& s : listSkills(scratchDir))
         if (s.slug == cmd) return s.mode == QLatin1String("plan") || s.mode == QLatin1String("exploration");
     return false;
 }
@@ -284,7 +284,7 @@ const QHash<QString, QString>& blocked() {
 
 }  // namespace
 
-QList<CommandInfo> CommandRouter::catalog() {
+QList<CommandInfo> CommandRouter::catalog(const QString& scratchDir) {
     QList<CommandInfo> c{
         {"explore", "rikugan", QStringLiteral("\u25C9"), "Autonomous read-only investigation with findings", "<goal>"},
         {"modify", "rikugan", QStringLiteral("\u270E"), "Explore, plan, patch and save, with every patch undoable", "<change>"},
@@ -313,7 +313,7 @@ QList<CommandInfo> CommandRouter::catalog() {
         {"logout", "session", QStringLiteral("\u23CF"), "Sign out of a provider", "[provider]"},
         {"mcp", "session", QStringLiteral("\u29C9"), "MCP servers", {}},
     };
-    for (const SkillInfo& s : listSkills())
+    for (const SkillInfo& s : listSkills(scratchDir))
         c << CommandInfo{s.slug, QStringLiteral("skill"), QStringLiteral("\u2605"), s.description, QStringLiteral("[request]")};
     return c;
 }
@@ -327,7 +327,7 @@ void CommandRouter::submit(ChatSession& chat, const QString& raw, const QJsonArr
     const QString cmd = text.section(QRegularExpression(QStringLiteral("\\s")), 0, 0).mid(1);
     const QString rest = text.mid(cmd.size() + 1).trimmed();
     // a command that runs a job of its own waits for the running turn: it goes out from the queue when that ends
-    if (chat.busy() && startsJob(cmd, rest)) {
+    if (chat.busy() && startsJob(cmd, rest, chat.db()->scratchDir())) {
         chat.queueCommand(text);
         return;
     }
@@ -354,7 +354,7 @@ void CommandRouter::submit(ChatSession& chat, const QString& raw, const QJsonArr
     static const QStringList forwarded{"compact", "handoff", "retry", "effort", "fast", "advisor"};
     if (forwarded.contains(cmd) || (cmd == QLatin1String("model") && !rest.isEmpty())) return chat.sendPrompt(text);
     if (cmd == QLatin1String("model")) return chat.postLocal(QJsonObject{{"type", "rikugan_ui_action"}, {"action", "model"}});
-    for (const SkillInfo& s : listSkills()) {
+    for (const SkillInfo& s : listSkills(chat.db()->scratchDir())) {
         if (s.slug != cmd) continue;
         if (s.mode == QLatin1String("plan")) return ModeDriver::start(chat, Mode::Plan, rest, s.slug);
         if (s.mode == QLatin1String("exploration")) return ModeDriver::start(chat, Mode::Modify, rest, s.slug);
@@ -366,9 +366,9 @@ void CommandRouter::submit(ChatSession& chat, const QString& raw, const QJsonArr
     chat.postLocal(output(QStringLiteral("Unknown command: /%1").arg(cmd), true));
 }
 
-QStringList CommandRouter::completions() {
+QStringList CommandRouter::completions(const QString& scratchDir) {
     QStringList c;
-    for (const CommandInfo& i : catalog()) c << QStringLiteral("/") + i.name;
+    for (const CommandInfo& i : catalog(scratchDir)) c << QStringLiteral("/") + i.name;
     return c;
 }
 

@@ -174,7 +174,7 @@ Byte-level problem, byte-level fix.
 
 **Fix:**
 - `nop_instructions(func_addr, "0x401004,0x401006")` to NOP junk byte addresses.
-- `execute_python` with `bv.add_user_function(addr)` to redefine function boundaries.
+- `execute_python` with `bv.create_user_function(addr)` to redefine function boundaries.
 - `write_bytes(addr, "90")` for single-byte fixes.
 
 ---

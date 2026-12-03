@@ -5,9 +5,13 @@
 #include <QJsonDocument>
 #include <QtTest>
 
+#include "FakeHost.h"
 #include "TestEnv.h"
-#include "common/config/Paths.h"
+#include "common/agent/DbContext.h"
 #include "common/agent/Skills.h"
+#include "common/config/Paths.h"
+#include "common/config/RikuganConfig.h"
+#include "common/omc/AgentHome.h"
 #include "common/omc/AuthSync.h"
 #include "common/omc/OmcSession.h"
 #include "common/omc/YamlWriter.h"
@@ -91,6 +95,64 @@ private Q_SLOTS:
         QVERIFY(s->closeAndWait(10000));
     }
 
+    // A host's own skills (idapython, binaryapi ...) reach only its databases' chats: in Rikugan's list (commands,
+    // the welcome) and in omc's, which finds them in the database's scratch directory; never in the shared folder.
+    // Turning one off in Settings removes it.
+    void hostSkillsReachOnlyTheirHost() {
+        struct HostOf : rktest::FakeHost {
+            explicit HostOf(QString h) : host(std::move(h)) {}
+            QString hostName() const override { return host; }
+            QString databaseInstanceId() override { return QStringLiteral("skills-") + host; }
+            QString host;
+        };
+        const auto ida = rk::DbContext::create(std::make_unique<HostOf>(QStringLiteral("ida")));
+        const auto binja = rk::DbContext::create(std::make_unique<HostOf>(QStringLiteral("binja")));
+        auto slugs = [](const QString& scratch) {
+            QStringList out;
+            for (const rk::SkillInfo& s : rk::listSkills(scratch)) out << s.slug;
+            return out;
+        };
+        const QStringList inIda = slugs(ida->scratchDir()), inBinja = slugs(binja->scratchDir()), shared = slugs({});
+        for (const char* s : {"idapython", "smart-patch-ida"}) {
+            QVERIFY2(inIda.contains(s) && !inBinja.contains(s) && !shared.contains(s), s);
+            QVERIFY(!rk::skillBody(QString::fromLatin1(s), ida->scratchDir()).isEmpty());
+        }
+        for (const char* s : {"binaryapi", "smart-patch-binja"})
+            QVERIFY2(inBinja.contains(s) && !inIda.contains(s) && !shared.contains(s), s);
+        QVERIFY(inIda.contains("ctf") && inBinja.contains("ctf"));  // shared
+        QVERIFY(!QFileInfo::exists(rk::paths::omcAgentDir() + "/skills/idapython"));
+
+        // omc's own commands, from a session whose cwd is each database's scratch directory
+        auto omcCommands = [](const QString& cwd) {
+            rk::OmcOptions o = mockOptions();
+            o.cwd = cwd;
+            auto s = rk::OmcSession::open(o, std::make_shared<Recorder>());
+            QByteArray json;
+            std::atomic<bool> done{false};
+            s->post([&](rk::OmcSession& ss) {
+                json = QJsonDocument(ss.request(QJsonObject{{"type", "get_available_commands"}})).toJson();
+                done = true;
+            });
+            rktest::waitFor([&] { return done.load(); }, 20000);
+            s->closeAndWait(10000);
+            return json;
+        };
+        const QByteArray idaCommands = omcCommands(ida->scratchDir()), binjaCommands = omcCommands(binja->scratchDir());
+        QVERIFY(idaCommands.contains("skill:idapython") && !idaCommands.contains("skill:binaryapi"));
+        QVERIFY(binjaCommands.contains("skill:binaryapi") && !binjaCommands.contains("skill:idapython"));
+
+        // off in Settings: gone from that host's databases
+        rk::RikuganConfig& cfg = rk::RikuganConfig::instance();
+        const QStringList disabled = cfg.disabledSkills;
+        const auto restore = qScopeGuard([&] {
+            cfg.disabledSkills = disabled;
+            rk::AgentHome::syncHostSkills(binja->scratchDir(), QStringLiteral("binja"));
+        });
+        cfg.disabledSkills << QStringLiteral("binaryapi");
+        rk::AgentHome::syncHostSkills(binja->scratchDir(), QStringLiteral("binja"));
+        QVERIFY(!slugs(binja->scratchDir()).contains("binaryapi"));
+        QVERIFY(slugs(binja->scratchDir()).contains("smart-patch-binja"));
+    }
 
     void authMerge() {
         QJsonObject r{{"anthropic", QJsonObject{{"type", "oauth"}, {"access", "r"}, {"expires", 100}}},

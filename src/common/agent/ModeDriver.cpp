@@ -684,7 +684,7 @@ void ModeDriver::start(ChatSession& chat, Mode mode, const QString& goal, const 
     setup.mode = mode;
     setup.goal = goal.trimmed();
     setup.skillSlug = skillSlug;
-    if (!skillSlug.isEmpty()) setup.skillBody = skillBody(skillSlug);
+    if (!skillSlug.isEmpty()) setup.skillBody = skillBody(skillSlug, db->scratchDir());
     setup.turnLimit = cfg.explorationTurnLimit;
     const QString dbPath = db->host->databasePath();
     setup.binaryName = dbPath.isEmpty() ? QStringLiteral("unknown") : QFileInfo(dbPath).fileName();

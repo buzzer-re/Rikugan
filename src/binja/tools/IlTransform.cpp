@@ -157,7 +157,6 @@ QByteArray fromHex(const QString& s, QString* error) {
 
 constexpr const char* kInstallWorkflow = R"PY(
 import base64 as _rk_b64
-import builtins as _rk_builtins
 import json as _rk_json
 import binaryninja as bn
 
@@ -171,9 +170,11 @@ def _rk_install(name, description, il_level, python_code):
     if il_level not in ("llil", "mlil"):
         return "il_level must be 'llil' or 'mlil'"
 
-    removed = {"__import__", "exec", "eval", "compile", "breakpoint", "exit", "quit"}
-    safe = {k: v for k, v in vars(_rk_builtins).items() if k not in removed}
-    ns = {"__builtins__": safe, "transform": None}
+    # the same guard as execute_python (guard_prelude.py): checked first, then run with its builtins
+    violation = __rk_check_ast(python_code)
+    if violation:
+        return violation
+    ns = {"__builtins__": __rk_safe_builtins(), "transform": None}
     try:
         exec(python_code, ns)
     except Exception as e:

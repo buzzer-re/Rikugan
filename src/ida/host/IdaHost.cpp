@@ -15,12 +15,15 @@ namespace {
 
 constexpr uint64_t kNoAddress = ~uint64_t(0);
 
-// The persistent execute_python namespace, preloaded with the IDA Python modules that are available.
+// The persistent execute_python namespace, preloaded with the IDAPython modules scripts use most (imports work too).
+// IDA 9 has no ida_struct / ida_enum: structures and enums are types (ida_typeinf).
 const char kNamespaceSetup[] = R"PY(
 import importlib as __rk_importlib
 __rk_ns = {}
-for __rk_m in ("idaapi", "idautils", "idc", "ida_funcs", "ida_name", "ida_bytes", "ida_segment", "ida_struct",
-               "ida_enum", "ida_typeinf", "ida_nalt", "ida_xref", "ida_kernwin"):
+for __rk_m in ("idaapi", "idautils", "idc", "ida_auto", "ida_bytes", "ida_entry", "ida_frame", "ida_funcs", "ida_gdl",
+               "ida_hexrays", "ida_ida", "ida_idaapi", "ida_idp", "ida_kernwin", "ida_lines", "ida_loader", "ida_nalt",
+               "ida_name", "ida_offset", "ida_search", "ida_segment", "ida_segregs", "ida_strlist", "ida_typeinf",
+               "ida_ua", "ida_xref"):
     try:
         __rk_ns[__rk_m] = __rk_importlib.import_module(__rk_m)
     except ImportError:

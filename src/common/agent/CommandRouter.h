@@ -34,10 +34,10 @@ class CommandRouter {
 public:
     // `images` and `attachments` go with a message (a command ignores them)
     static void submit(ChatSession& chat, const QString& text, const QJsonArray& images = {}, const QList<Attachment>& attachments = {});
-    // Every command the palettes offer, skills last.
-    static QList<CommandInfo> catalog();
+    // Every command the palettes offer, skills last (with a database's scratch directory: its host's own skills too).
+    static QList<CommandInfo> catalog(const QString& scratchDir = {});
     // "/name" of every catalog entry (the composer's autocomplete).
-    static QStringList completions();
+    static QStringList completions(const QString& scratchDir = {});
 };
 
 }  // namespace rk

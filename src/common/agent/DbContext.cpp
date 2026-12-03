@@ -6,6 +6,7 @@
 #include "common/agent/Databases.h"
 #include "common/agent/RecentSessions.h"
 #include "common/config/Paths.h"
+#include "common/omc/AgentHome.h"
 #include "common/util/Files.h"
 
 namespace rk {
@@ -22,6 +23,7 @@ std::shared_ptr<DbContext> DbContext::create(std::unique_ptr<Host> host) {
     db->artifactStore = std::make_unique<ArtifactStore>(db->sessionsDir() + QStringLiteral("/artifacts"));
     db->responder = std::make_unique<RoomResponder>(db);
     ensureDir(db->scratchDir());
+    AgentHome::syncHostSkills(db->scratchDir(), db->host->hostName());  // its host's own skills, for its chats only
     db->recordLocation();
     databases::add(db);
     return db;

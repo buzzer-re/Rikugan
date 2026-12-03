@@ -60,7 +60,7 @@ build-tools/       ci.sh / ci.ps1 (every CI and release step), omc.ref (omc comm
 
 ## Built-in Skills
 
-`/malware-analysis`, `/linux-malware`, `/deobfuscation` (plan mode), `/vuln-audit`, `/driver-analysis`, `/ctf`, `/generic-re`, `/ida-scripting`, `/binja-scripting`, `/modify` (exploration mode), `/smart-patch-ida`, `/smart-patch-binja`. User skills: `~/.rikugan/omc/agent/skills/<slug>/SKILL.md`.
+`/malware-analysis`, `/linux-malware`, `/deobfuscation` (plan mode), `/vuln-audit`, `/driver-analysis`, `/ctf`, `/generic-re`, `/modify` (exploration mode). Host-only (frontmatter `host:`; written into each database's scratch `.omc/skills/`, so the other host never sees them): `/idapython`, `/smart-patch-ida` (IDA); `/binaryapi`, `/smart-patch-binja` (Binary Ninja). User skills: `~/.rikugan/omc/agent/skills/<slug>/SKILL.md`.
 
 ## Adding a Tool
 

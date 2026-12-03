@@ -22,11 +22,15 @@ constexpr const char* kBegin = "\x02RKB\x02";
 constexpr const char* kEnd = "\x02RKE\x02";
 
 // Installed once into the private globals dict `__rk_g` of our interpreter instance, next to the guard prelude's
-// __rk_exec. __rk_ns is the persistent namespace of execute_python.
+// __rk_exec. __rk_ns is the persistent namespace of execute_python: what Binary Ninja's console has (every name of
+// `from binaryninja import *`, Type, Symbol, BinaryReader ...), and bv / current_address per call.
 constexpr const char* kBootstrap = R"PY(
 import base64 as _rk_b64
 import binaryninja as _rk_bn
-__rk_ns = {'binaryninja': _rk_bn}
+__rk_ns = {}
+exec('from binaryninja import *', __rk_ns)
+__rk_ns.pop('__builtins__', None)  # __rk_exec gives it the guarded ones
+__rk_ns['binaryninja'] = _rk_bn
 try:
     import binaryninjaui as _rk_bnui
     __rk_ns['binaryninjaui'] = _rk_bnui
@@ -42,7 +46,9 @@ def __rk_call(src_b64, bv, current_address):
 
 
 def __rk_trusted(src_b64, bv):
-    ns = {'__name__': '__rk_trusted__', 'bv': bv, '__rk_state': __rk_state}
+    # Rikugan's own source; model code it runs (an IL transform) goes through the guard it is given here
+    ns = {'__name__': '__rk_trusted__', 'bv': bv, '__rk_state': __rk_state,
+          '__rk_check_ast': __rk_check_ast, '__rk_safe_builtins': __rk_safe_builtins}
     exec(_rk_b64.b64decode(src_b64).decode('utf-8'), ns)
     return str(ns.get('__rk_result', ''))
 )PY";

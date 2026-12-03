@@ -25,6 +25,11 @@ Skills live in `skills/<slug>/` and are not listed here. Their frontmatter `name
 | smart-patch-ida | Smart Patch (IDA Pro) |
 | vuln-audit | Vulnerability Audit |
 
+In 2.1 `idapython` and `binaryapi` replaced `ida-scripting` and `binja-scripting`. A skill whose frontmatter has
+`host: ida` or `host: binja` belongs to that host: Rikugan writes it into each of that host's databases' scratch
+directory (`<scratch>/.omc/skills/<slug>/`), where omc finds it, and never into the shared skills folder.
+`tests/skills/verify_idapython.py` and `tests/skills/verify_binaryapi.py` check those two skills against the real APIs.
+
 ## System prompt (`buildSystemPrompt` order, `src/common/agent/SystemPrompt.cpp`)
 
 - `system/base.md` — the base prompt.

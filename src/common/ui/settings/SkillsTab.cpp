@@ -8,6 +8,7 @@
 
 #include "common/agent/Skills.h"
 #include "common/config/Paths.h"
+#include "common/omc/AgentHome.h"
 #include "common/ui/settings/ServiceRpc.h"
 
 namespace rk {
@@ -36,7 +37,11 @@ SkillsTab::SkillsTab(const RikuganConfig& cfg, QWidget* parent) : QWidget(parent
     const QStringList slugs = builtinSkillSlugs();
     if (slugs.isEmpty()) bl->addWidget(new QLabel(tr("No skills found")));
     for (const QString& slug : slugs) {
-        auto* cb = new QCheckBox(line(slug, builtinSkillDescription(slug)));
+        const QString host = AgentHome::skillHost(slug);  // a host's own skill: only its chats have it
+        const QString name = host == QLatin1String("ida")     ? tr("%1 (IDA only)").arg(slug)
+                             : host == QLatin1String("binja") ? tr("%1 (Binary Ninja only)").arg(slug)
+                                                              : slug;
+        auto* cb = new QCheckBox(line(name, builtinSkillDescription(slug)));
         cb->setObjectName(QStringLiteral("skill:") + slug);
         cb->setChecked(!cfg.disabledSkills.contains(slug));
         builtin_.insert(slug, cb);

@@ -82,8 +82,10 @@
 
     {"tool": "execute_python", "args": {"code": "print(idc.get_func_name(${func}))"}, "expect_contains": "stdout:\n${func_name}"},
     {"tool": "execute_python", "args": {"code": "rk_counter = 41"}, "expect_contains": "(no output)"},
-    {"tool": "execute_python", "args": {"code": "print(rk_counter + 1)\nraise ValueError('boom')"}, "expect_contains": "stdout:\n42\n\nstderr:\nValueError: boom"},
+    {"tool": "execute_python", "args": {"code": "print(rk_counter + 1)\nraise ValueError('boom')"}, "expect_contains": "stdout:\n42\n\nstderr:\nValueError: boom\n  at line 2: raise ValueError('boom')"},
     {"tool": "execute_python", "args": {"code": "import subprocess"}, "expect_contains": "Error: Blocked \u2014 import of disallowed module 'subprocess'"},
+    {"tool": "execute_python", "args": {"code": "import re, ida_funcs\nfrom ida_hexrays import init_hexrays_plugin\nprint(bool(re.match('sub_', ida_funcs.get_func_name(${func}))), init_hexrays_plugin())"}, "expect_contains": "stdout:\nTrue True"},
+    {"tool": "execute_python", "args": {"code": "print(ida_ua.decode_insn(ida_ua.insn_t(), ${func}) > 0, ida_lines.tag_remove('x'))"}, "expect_contains": "stdout:\nTrue x"},
 
     {"tool": "get_microcode", "args": {"address": "${func}", "maturity": "MMAT_LOCOPT"}, "expect_contains": "=== Microcode for ${func_name} (${func}) at MMAT_LOCOPT ==="},
     {"tool": "get_microcode", "args": {"address": "${func}"}, "expect_contains": "Blocks: "},

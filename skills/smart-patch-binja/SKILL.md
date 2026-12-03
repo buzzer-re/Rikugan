@@ -1,6 +1,7 @@
 ---
 name: smart-patch-binja
 description: Patch binary code in Binary Ninja using natural language — read, assemble, write, verify
+host: binja
 ---
 Task: Apply targeted binary patches in Binary Ninja based on the user's natural language description. Analyze the function, identify the minimal set of instructions to change, assemble new instructions, write them, and verify the result.
 

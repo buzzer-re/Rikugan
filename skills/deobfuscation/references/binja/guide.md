@@ -100,7 +100,7 @@ Use for Z3 solving, emulation-based decryption, multi-function analysis, or anyt
 
 - BN handles overlapping code better than most disassemblers — check if BN already resolved it.
 - For junk bytes: use `nop_instructions` to NOP at the byte level.
-- For function boundary issues: use `execute_python` to call `bv.add_user_function()` or redefine boundaries.
+- For function boundary issues: use `execute_python` to call `bv.create_user_function(addr)` or redefine boundaries.
 
 ## Critical Rules
 

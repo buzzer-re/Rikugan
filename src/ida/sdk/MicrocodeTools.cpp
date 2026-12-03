@@ -289,6 +289,10 @@ class __rk_DynBlock(__rk_hx.optblock_t):
 
 
 def __rk_mc_install(name, description, kind, python_code):
+    # the same guard as execute_python (guard_prelude.py): checked first, then run with its builtins
+    violation = __rk_check_ast(__rk_textwrap.dedent(python_code))
+    if violation:
+        return violation
     namespace = {"__builtins__": __rk_safe_builtins(), "ida_hexrays": __rk_hx}
     for attr in dir(__rk_hx):
         if attr.startswith("m_") or attr.startswith("mop_") or attr.startswith("MMAT_") or attr.startswith("BLT_"):

@@ -1,11 +1,14 @@
 #include "common/agent/Skills.h"
 
+#include <algorithm>
+
 #include <QDir>
 #include <QFileInfo>
 #include <QSet>
 #include <QStringList>
 
 #include "common/config/Paths.h"
+#include "common/omc/AgentHome.h"
 #include "common/util/Embedded.h"
 #include "common/util/Files.h"
 
@@ -16,7 +19,7 @@ namespace {
 QString skillsRoot() { return paths::omcAgentDir() + QStringLiteral("/skills"); }
 
 // "---\nkey: value\n...\n---\nbody"
-void parse(const QString& text, QString* body, QString* description, QString* mode) {
+void parse(const QString& text, QString* body, QString* description, QString* mode, QString* host = nullptr) {
     if (!text.startsWith(QLatin1String("---"))) {
         if (body) *body = text;
         return;
@@ -45,33 +48,52 @@ void parse(const QString& text, QString* body, QString* description, QString* mo
         }
         if (k == QLatin1String("description") && description) *description = v;
         if (k == QLatin1String("mode") && mode) *mode = v;
+        if (k == QLatin1String("host") && host) *host = v;
     }
     if (body) *body = text.mid(text.indexOf(QLatin1Char('\n'), end + 1) + 1).trimmed();
 }
 
+// Where a database's chats find skills, as omc searches them (the first folder that has a slug wins): its host's own
+// built-ins, then the shared folder.
+QStringList skillRoots(const QString& scratchDir) {
+    QStringList roots;
+    if (!scratchDir.isEmpty()) roots << AgentHome::hostSkillsDir(scratchDir);
+    roots << skillsRoot();
+    return roots;
+}
+
 }  // namespace
 
-QList<SkillInfo> listSkills() {
+QList<SkillInfo> listSkills(const QString& scratchDir) {
     QList<SkillInfo> out;
-    const QDir root(skillsRoot());
-    for (const QString& slug : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
-        const QString md = root.filePath(slug + QStringLiteral("/SKILL.md"));
-        if (!QFileInfo::exists(md)) continue;
-        SkillInfo s;
-        s.slug = slug;
-        s.builtin = QFileInfo::exists(root.filePath(slug + QStringLiteral("/.rikugan-builtin")));
-        parse(QString::fromUtf8(readFile(md)), nullptr, &s.description, &s.mode);
-        out << s;
+    QSet<QString> seen;
+    for (const QString& r : skillRoots(scratchDir)) {
+        const QDir root(r);
+        for (const QString& slug : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+            const QString md = root.filePath(slug + QStringLiteral("/SKILL.md"));
+            if (seen.contains(slug) || !QFileInfo::exists(md)) continue;
+            seen.insert(slug);
+            SkillInfo s;
+            s.slug = slug;
+            s.builtin = QFileInfo::exists(root.filePath(slug + QStringLiteral("/.rikugan-builtin")));
+            parse(QString::fromUtf8(readFile(md)), nullptr, &s.description, &s.mode, &s.host);
+            out << s;
+        }
     }
+    std::sort(out.begin(), out.end(), [](const SkillInfo& a, const SkillInfo& b) { return a.slug < b.slug; });
     return out;
 }
 
-QString skillBody(const QString& slug) {
+QString skillBody(const QString& slug, const QString& scratchDir) {
     if (slug.contains(QLatin1Char('/')) || slug.contains(QLatin1String(".."))) return {};
-    const QString md = skillsRoot() + QLatin1Char('/') + slug + QStringLiteral("/SKILL.md");
-    QString body;
-    parse(QString::fromUtf8(readFile(md)), &body, nullptr, nullptr);
-    return body;
+    for (const QString& r : skillRoots(scratchDir)) {
+        const QString md = r + QLatin1Char('/') + slug + QStringLiteral("/SKILL.md");
+        if (!QFileInfo::exists(md)) continue;
+        QString body;
+        parse(QString::fromUtf8(readFile(md)), &body, nullptr, nullptr);
+        return body;
+    }
+    return {};
 }
 
 QStringList builtinSkillSlugs() {

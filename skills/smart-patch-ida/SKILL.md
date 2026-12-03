@@ -1,6 +1,7 @@
 ---
 name: smart-patch-ida
 description: Patch binary code in IDA Pro using natural language — read, assemble, write, verify
+host: ida
 ---
 Task: Apply targeted binary patches in IDA Pro based on the user's natural language description. Analyze the function, identify the minimal set of instructions to change, assemble new instructions, write them, and verify the result.
 
