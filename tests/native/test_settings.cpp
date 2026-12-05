@@ -234,11 +234,16 @@ private Q_SLOTS:
             QCOMPARE(server.listed, 1);
             QCOMPARE(model->itemText(0), QStringLiteral("small"));
             QTest::keyClicks(dlg.findChild<QLineEdit*>(QStringLiteral("apiKeyEdit")), QStringLiteral("LOCAL_KEY"));
-            auto* context = dlg.findChild<QSpinBox*>(QStringLiteral("connectionContextSpin"));
+            auto* context = dlg.findChild<QComboBox*>(QStringLiteral("connectionContextCombo"));
             auto* maxTokens = dlg.findChild<QSpinBox*>(QStringLiteral("connectionMaxTokensSpin"));
-            QVERIFY(context && maxTokens);
-            QCOMPARE(context->value(), 0);  // omc's default until set
-            context->setValue(200000);
+            QVERIFY(context && context->isEditable() && maxTokens);
+            QCOMPARE(context->currentData().toInt(), 0);  // omc's default until set
+            QVERIFY(context->findText(QStringLiteral("1M")) > 0);
+            // a size typed with a suffix, shown in tokens once the field is left
+            context->lineEdit()->clear();
+            QTest::keyClicks(context->lineEdit(), QStringLiteral("250k"));
+            QTest::keyClick(context->lineEdit(), Qt::Key_Return);
+            QCOMPARE(context->currentText(), QStringLiteral("250000"));
             maxTokens->setValue(16000);
             QTest::keyClicks(dlg.findChild<QLineEdit*>(QStringLiteral("connectionCaEdit")), QStringLiteral("~/certs/inference.pem"));
             // a model the server does not list, typed by hand
@@ -258,7 +263,7 @@ private Q_SLOTS:
         QCOMPARE(e.api, QStringLiteral("anthropic-messages"));
         QCOMPARE(e.apiKey, QStringLiteral("LOCAL_KEY"));
         QCOMPARE(e.models, (QStringList{"typed-one", "small", "big"}));
-        QCOMPARE(e.contextWindow, 200000);
+        QCOMPARE(e.contextWindow, 250000);
         QCOMPARE(e.maxTokens, 16000);
         QCOMPARE(e.caFile, QStringLiteral("~/certs/inference.pem"));
         QVERIFY(!e.ignoreCertificate);
@@ -271,7 +276,7 @@ private Q_SLOTS:
                      yml.contains("mock:"),
                  qPrintable(yml));
         // on each of the connection's models, and only there
-        QCOMPARE(yml.count(QStringLiteral("contextWindow: 200000")), 3);
+        QCOMPARE(yml.count(QStringLiteral("contextWindow: 250000")), 3);
         QCOMPARE(yml.count(QStringLiteral("maxTokens: 16000")), 3);
         QCOMPARE(yml.count(QStringLiteral("contextWindow:")), 3);
 
@@ -283,7 +288,14 @@ private Q_SLOTS:
             auto* model = dlg.findChild<QComboBox*>(QStringLiteral("modelCombo"));
             QCOMPARE(model->count(), 3);
             QCOMPARE(model->currentText(), QStringLiteral("typed-one"));
-            QCOMPARE(dlg.findChild<QSpinBox*>(QStringLiteral("connectionContextSpin"))->value(), 200000);
+            auto* context = dlg.findChild<QComboBox*>(QStringLiteral("connectionContextCombo"));
+            QCOMPARE(context->currentText(), QStringLiteral("250000"));
+            // text that names no size goes back to the saved one; then a preset
+            context->lineEdit()->clear();
+            QTest::keyClicks(context->lineEdit(), QStringLiteral("lots"));
+            QTest::keyClick(context->lineEdit(), Qt::Key_Return);
+            QCOMPARE(context->currentText(), QStringLiteral("250000"));
+            context->setCurrentIndex(context->findText(QStringLiteral("1M")));
             QCOMPARE(dlg.findChild<QSpinBox*>(QStringLiteral("connectionMaxTokensSpin"))->value(), 16000);
             auto* ca = dlg.findChild<QLineEdit*>(QStringLiteral("connectionCaEdit"));
             QCOMPARE(ca->text(), QStringLiteral("~/certs/inference.pem"));
@@ -296,6 +308,7 @@ private Q_SLOTS:
         }
         QCOMPARE(server.listed, 1);
         QVERIFY(rk::RikuganConfig::load().customEndpoints[n].ignoreCertificate);
+        QCOMPARE(rk::RikuganConfig::load().customEndpoints[n].contextWindow, 1000000);
     }
 
     // Discovery of local model servers takes effect when Settings is saved: an LM Studio server's model is offered at

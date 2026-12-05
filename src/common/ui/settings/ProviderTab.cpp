@@ -1,6 +1,7 @@
 #include "common/ui/settings/ProviderTab.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -58,6 +59,41 @@ const QStringList& effortNames() {
                                QStringLiteral("medium"), QStringLiteral("high"),    QStringLiteral("xhigh"),
                                QStringLiteral("max")};
     return e;
+}
+
+// A custom connection's context window: these sizes to pick, or one typed (parseContextWindow). 0 is omc's default.
+struct ContextPreset {
+    const char* label;
+    int tokens;
+};
+constexpr ContextPreset kContextPresets[] = {
+    {"32K", 32768}, {"64K", 65536}, {"200K", 200000}, {"500K", 500000}, {"1M", 1000000}};
+constexpr int kMinContext = 1024, kMaxContext = 100'000'000;
+
+// The tokens a typed context window names: empty or the Default item's text is 0, a preset's label its size, else a
+// number, with K (thousands) or M (millions) after it ("96k", "1.5M", "131,072"). -1 when it names none.
+int parseContextWindow(QString t, const QString& defaultText) {
+    t = t.trimmed();
+    if (t.isEmpty() || t == defaultText) return 0;
+    for (const ContextPreset& p : kContextPresets)
+        if (t.compare(QLatin1String(p.label), Qt::CaseInsensitive) == 0) return p.tokens;
+    t.remove(QLatin1Char(',')).remove(QLatin1Char('_')).remove(QLatin1Char(' '));
+    double scale = 1;
+    if (t.endsWith(QLatin1Char('k'), Qt::CaseInsensitive)) scale = 1e3;
+    else if (t.endsWith(QLatin1Char('m'), Qt::CaseInsensitive)) scale = 1e6;
+    if (scale != 1) t.chop(1);
+    bool ok = false;
+    const double v = std::round(t.toDouble(&ok) * scale);
+    return ok && std::isfinite(v) && v >= kMinContext && v <= kMaxContext ? int(v) : -1;
+}
+
+void showContextWindow(QComboBox* c, int tokens) {
+    if (const int i = c->findData(tokens); i >= 0) {
+        c->setCurrentIndex(i);
+        c->setEditText(c->itemText(i));
+    } else {
+        c->setEditText(QString::number(tokens));
+    }
 }
 
 QString keyOf(const QJsonObject& m) {
@@ -160,8 +196,17 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
         s->setToolTip(tip);
         return s;
     };
-    connContext_ = tokenSpin("connectionContextSpin", 100'000'000, tr("Default (128000)"),
-                             tr("The context window of this endpoint's models."));
+    connContext_ = new QComboBox;
+    connContext_->setObjectName(QStringLiteral("connectionContextCombo"));
+    connContext_->setEditable(true);
+    connContext_->setInsertPolicy(QComboBox::NoInsert);
+    connContext_->addItem(tr("Default (128K)"), 0);
+    for (const ContextPreset& p : kContextPresets) {
+        connContext_->addItem(QLatin1String(p.label), p.tokens);
+        connContext_->setItemData(connContext_->count() - 1, tr("%L1 tokens").arg(p.tokens), Qt::ToolTipRole);
+    }
+    connContext_->setToolTip(tr("The context window of this endpoint's models. Pick a size, or type one in tokens: "
+                                "131072, 96K (thousands) or 1.5M (millions)."));
     form_->addRow(tr("Context window:"), connContext_);
     connMaxTokens_ = tokenSpin("connectionMaxTokensSpin", 10'000'000, tr("Default"),
                                tr("The most tokens a reply may have. Default: 32000, or the context window when smaller."));
@@ -346,9 +391,21 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
         if (filling_) return;
         if (const int i = customIndex(currentProvider()); i >= 0) customs_[i].api = t;
     });
-    connect(connContext_, &QSpinBox::valueChanged, this, [this](int v) {
-        if (filling_) return;
-        if (const int i = customIndex(currentProvider()); i >= 0) customs_[i].contextWindow = v;
+    // a size applies as it is typed or picked; an emptied field means Default only once it is left, so clearing it to
+    // type another size, then typing something that names none, keeps the size it had
+    connect(connContext_, &QComboBox::currentTextChanged, this, [this](const QString& t) {
+        if (filling_ || t.trimmed().isEmpty()) return;
+        const int i = customIndex(currentProvider());
+        if (const int v = parseContextWindow(t, connContext_->itemText(0)); i >= 0 && v >= 0) customs_[i].contextWindow = v;
+    });
+    // leaving the field shows the size it holds: typed "96k" becomes 96000, text that names no size goes back
+    connect(connContext_->lineEdit(), &QLineEdit::editingFinished, this, [this] {
+        const int i = customIndex(currentProvider());
+        if (i < 0) return;
+        if (connContext_->currentText().trimmed().isEmpty()) customs_[i].contextWindow = 0;
+        filling_ = true;
+        showContextWindow(connContext_, customs_[i].contextWindow);
+        filling_ = false;
     });
     connect(connMaxTokens_, &QSpinBox::valueChanged, this, [this](int v) {
         if (filling_) return;
@@ -643,7 +700,7 @@ void ProviderTab::updateConnectionRows() {
         apiBase_->setText(e.baseUrl);
         if (apiType_->findText(e.api) < 0 && !e.api.isEmpty()) apiType_->addItem(e.api);
         apiType_->setCurrentText(e.api.isEmpty() ? connectionApis().first() : e.api);
-        connContext_->setValue(e.contextWindow);
+        showContextWindow(connContext_, e.contextWindow);
         connMaxTokens_->setValue(e.maxTokens);
         connCa_->setText(e.caFile);
         connIgnoreCert_->setChecked(e.ignoreCertificate);

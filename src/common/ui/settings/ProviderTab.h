@@ -86,7 +86,7 @@ private:
     QPushButton* saveKey_ = nullptr;
     QLineEdit* apiBase_ = nullptr;
     QComboBox* apiType_ = nullptr;
-    QSpinBox* connContext_ = nullptr;
+    QComboBox* connContext_ = nullptr;  // presets, or a typed size (parseContextWindow)
     QSpinBox* connMaxTokens_ = nullptr;
     QWidget* connCaRow_ = nullptr;
     QLineEdit* connCa_ = nullptr;
