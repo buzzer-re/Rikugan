@@ -2,4 +2,4 @@
 # omc_set_tls / omc_reload_models for provider settings without a restart), the settings tree and the model catalog
 # that readers on other threads can hold, and the RPC IRC bridge (set_irc_bridge, irc_deliver) that rooms use.
 # build-tools/ci.sh omc checks it out.
-b466bde973377b92de037c98cdb92f4c41c4bbae
+082a4b273fbc250d519795b7ef571a847cbd91e9
