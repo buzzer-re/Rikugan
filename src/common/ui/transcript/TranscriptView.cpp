@@ -1073,7 +1073,7 @@ private:
             return;
         }
         case ItemKind::Room: {
-            // a message between databases: "→ #room" / "→ b.bndb" where it left, "← b.bndb in #room" where it came
+            // a message between chats: "→ #room" / "→ amber-fox" where it left, "← amber-fox in #room" where it came
             const bool out = str(it.payload, "direction") == QLatin1String("out");
             const QString room = str(it.payload, "room"), peer = str(it.payload, "peer");
             const QColor bar = out ? t.accent : t.agent;
@@ -1091,10 +1091,12 @@ private:
             p->drawText(l.header, Qt::AlignLeft | Qt::AlignVCenter, fm.elidedText(head, Qt::ElideMiddle, l.header.width() * 2 / 3));
             QString facts;
             const int reached = it.payload.value(QLatin1String("reached")).toInt(-1);
+            const int missed = int(it.payload.value(QLatin1String("unreachable")).toArray().size());
             if (out && !room.isEmpty() && reached >= 0)
-                facts = reached == 1 ? QObject::tr("reached 1 database")
-                        : reached    ? QObject::tr("reached %1 databases").arg(reached)
-                                     : QObject::tr("no database reached");
+                facts = reached == 1 ? QObject::tr("reached 1 chat")
+                        : reached    ? QObject::tr("reached %1 chats").arg(reached)
+                                     : QObject::tr("no chat reached");
+            if (out && missed) facts += QStringLiteral("  \u00b7  ") + QObject::tr("%n not reached", nullptr, missed);
             if (!room.isEmpty()) facts += (facts.isEmpty() ? QString() : QStringLiteral("  \u00b7  ")) + QObject::tr("open room");
             p->setFont(t.uiSmall);
             p->setPen(t.fg3);

@@ -97,6 +97,8 @@ Q_SIGNALS:
     void frame(const QJsonObject& frame);        // omc frames and Rikugan-side events, in order
     void transcriptLoaded(const QJsonArray& messages);
     void busyChanged(bool busy);
+    // its omc session opened or closed (a closed chat is offline in rooms)
+    void openChanged(bool open);
     void queueChanged(const QStringList& queued);
     void entryChanged(const rk::ChatEntry& entry);
     void stateChanged(const QJsonObject& state);  // get_state data (model, contextUsage ...)

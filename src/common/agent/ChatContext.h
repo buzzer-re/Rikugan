@@ -103,11 +103,20 @@ struct ChatContext {
     // the finding a verifier agent checks (FindingVerifier): only it gets submit_verdict
     QString verifyingFinding;
     // Rooms (IrcBridge), kept current by ChatSession: a run is in progress (the user's, or one omc started when a
-    // message woke the session), and whether that run began because a room message woke it (its own posts then wake
-    // no other chat, so chats cannot keep each other running).
+    // message woke the session). `runDepth`: how many messages the current (or last) run is from the user: 0 for a
+    // prompt, d+1 for a run a message from a depth-d run woke. Only a run below irc::kMaxWakeDepth wakes an idle chat
+    // with what it sends, so chats cannot keep each other running. Set at each run's start on omc's event thread
+    // (SessionListener), before any of the run's tool calls, from `nextDepth` (the deepest message that woke it).
+    // `waking`: a message was given to the idle chat and its run has not started yet (its session is not closed for
+    // the limit).
     std::atomic<bool> running{false};
-    std::atomic<bool> roomWoken{false};
+    std::atomic<int> runDepth{0};
+    std::atomic<int> nextDepth{0};
+    std::atomic<bool> waking{false};
     std::atomic<qint64> lastActiveMs{0};
+    // The chat's name in rooms ("amber-fox", ChatEntry::handle): empty until it first joins one. Any thread.
+    void setHandle(const QString& handle);
+    QString handle() const;
 
     // Observer of the chat's omc frame types (called on omc threads, must not block): the mode driver counts
     // turn_start with it to cap phases.
@@ -120,6 +129,7 @@ private:
     bool readOnly_ = false;
     QSet<QString> shown_;
     std::function<void(std::string_view)> frameHook_;
+    QString handle_;
 };
 
 }  // namespace rk

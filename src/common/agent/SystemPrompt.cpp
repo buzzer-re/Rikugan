@@ -8,6 +8,7 @@
 #include "common/agent/ChatTools.h"
 #include "common/agent/DbContext.h"
 #include "common/agent/HostMcp.h"
+#include "common/agent/IrcBridge.h"
 #include "common/config/RikuganConfig.h"
 #include "common/security/Sanitize.h"
 #include "common/tools/ToolRegistry.h"
@@ -93,9 +94,16 @@ QString buildSystemPrompt(DbContext& db, const ChatContext& chat, const QStringL
     }
     if (builtinTools.contains(QStringLiteral("bash"))) parts << piece("prompts/system/shell.md");
     if (chatToolVisible(chat, QStringLiteral("open_database"))) parts << piece("prompts/system/databases.md");
-    // rooms and questions to the other databases open here go through omc's peer messages: `write agent://...`
-    if (irc::enabled() && chat.depth == 0 && builtinTools.contains(QStringLiteral("write")))
-        parts << render(piece("prompts/system/rooms.md"), {{"address", irc::databaseAddress(db)}});
+    // rooms and messages to the other chats and databases open here go through omc's peer messages: `write agent://...`
+    if (irc::enabled() && chat.depth == 0 && builtinTools.contains(QStringLiteral("write"))) {
+        const QString handle = chat.handle();
+        parts << render(piece("prompts/system/rooms.md"),
+                        {{"address", irc::databaseAddress(db)},
+                         {"handle", handle.isEmpty() ? QStringLiteral("not given yet: you get one (a name like `amber-fox`) when you "
+                                                                      "first post in or are invited to a room, and the result "
+                                                                      "that adds you names it")
+                                                     : QStringLiteral("`%1`").arg(handle)}});
+    }
     if (db.hostMcp.load() && HostMcp::instance().toolCount() > 0)
         parts << render(piece("prompts/system/host_mcp.md"), {{"server", HostMcp::instance().serverName()}});
 

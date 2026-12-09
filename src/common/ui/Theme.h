@@ -66,6 +66,12 @@ Q_SIGNALS:
 // name on their top level). Never styles the host.
 QString themeStylesheet();
 
+// An item view (tree, list, table) whose check boxes draw in the theme's colours: a box in fg3 on bg, filled with
+// the accent and ticked when checked, dimmed when disabled. The host style's own (Fusion's, Binary Ninja's) outlines
+// the box in the palette's window colour darkened, which is invisible on a dark base, and draws a bare tick when
+// checked. The view owns the style it gets.
+void useThemeCheckBoxes(QWidget* view);
+
 // Painted icons, cached per colour and theme. kind: host | workspace | web | chip | edit | terminal | search | chat |
 // plug | agent; status: running | done | error | denied | pending | cancelled.
 QIcon kindIcon(const QString& kind, const QColor& color);

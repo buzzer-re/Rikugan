@@ -1,7 +1,8 @@
 #pragma once
 // The live chats of every open database, outside any panel: switching Binary Ninja tabs or closing IDA's dock
 // detaches the panel, while the chats keep running, with their undo history, grants and queue. A database's chats
-// end when the host closes that database (closeDatabase) or the plugin unloads (closeAll). UI thread only.
+// end when the host closes that database (closeDatabase) or the plugin unloads (closeAll). It is also how a room
+// message reaches a chat whose session is closed (irc::setChatOpener). UI thread only.
 #include <memory>
 
 #include <QHash>
@@ -39,7 +40,7 @@ public:
     QString current(const QString& dbId) const { return current_.value(dbId); }
     void setCurrent(const QString& dbId, const QString& chatId) { current_.insert(dbId, chatId); }
 
-    // A chat of `db` (its session, transcript model and queued-command runner).
+    // A chat of `db` (its session, transcript model and queued-command runner); the one already here for that chat.
     LiveChat& add(const std::shared_ptr<DbContext>& db, const ChatEntry& entry);
     // One chat goes (deleted chat): its session closes.
     void remove(const QString& dbId, const QString& chatId);
@@ -55,8 +56,10 @@ public:
 Q_SIGNALS:
     // A chat's state changed (the panel showing it updates its chrome).
     void stateChanged(const QString& chatId);
-    // A chat came or went, started or stopped working, or was renamed.
+    // A chat came or went, started or stopped working, its session opened or closed, or it was renamed.
     void chatsChanged();
+    // A chat joined the hub (a panel's, or one a room message opened).
+    void chatAdded(const QString& dbId, const QString& chatId);
     void databasesChanged();
 
 private:

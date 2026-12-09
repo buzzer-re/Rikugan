@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QEvent>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QList>
 #include <QPointer>
@@ -15,6 +16,7 @@
 #include "common/agent/ChatTools.h"
 #include "common/agent/Mentions.h"
 #include "common/agent/DbContext.h"
+#include "common/agent/IrcBridge.h"
 #include "common/agent/SessionListener.h"
 #include "common/agent/Subagents.h"
 #include "common/agent/SystemPrompt.h"
@@ -178,6 +180,7 @@ ChatSession::ChatSession(std::shared_ptr<DbContext> db, ChatEntry entry, QObject
     bridge_ = std::make_shared<ChatUiBridge>(events_);
     ctx_ = std::make_shared<ChatContext>();
     ctx_->chatId = entry_.chatId;
+    ctx_->setHandle(entry_.handle);
     ctx_->dbId = db_->dbId;
     ctx_->db = db_;
     ctx_->host = db_->host.get();
@@ -219,7 +222,8 @@ void ChatSession::touch(ChatSession* s) {
     for (ChatSession* c : g_lru) open += c->isOpen() ? 1 : 0;
     for (qsizetype i = g_lru.size() - 1; i >= 0 && open > kMaxLiveSessions; --i) {
         ChatSession* c = g_lru[i];
-        if (c != s && c->isOpen() && !c->busy()) {
+        // a chat a message is waking (its run has not started yet) stays open for it
+        if (c != s && c->isOpen() && !c->busy() && !c->ctx_->waking) {
             c->closeSession();
             --open;
         }
@@ -241,6 +245,11 @@ void ChatSession::openSession() {
     // with write agent://..., and omc's wait collects the answers
     const bool bridged = irc::enabled() && ctx_->depth == 0;
     if (bridged && builtin.contains(QStringLiteral("write"))) builtin << QStringLiteral("wait");
+    // its room handle, given while it was closed, is in its system prompt
+    if (const ChatEntry* e = db_->chats->find(entry_.chatId); e && !e->handle.isEmpty()) {
+        entry_.handle = e->handle;
+        ctx_->setHandle(e->handle);
+    }
 
     OmcOptions o;
     o.cwd = db_->scratchDir();
@@ -277,6 +286,7 @@ void ChatSession::openSession() {
     session_->post([wq](OmcSession& s) {
         if (auto q = wq.lock()) q->push(dump(QJsonObject{{"type", "rikugan_state"}, {"state", s.cachedState()}}));
     });
+    Q_EMIT openChanged(true);
 }
 
 void ChatSession::closeSession() {
@@ -293,6 +303,7 @@ void ChatSession::closeSession() {
         omcRun_ = false;
         setBusy(false);
     }
+    Q_EMIT openChanged(false);
 }
 
 void ChatSession::hostToolsChanged() {
@@ -352,8 +363,9 @@ void ChatSession::sendPrompt(const QString& text, const QJsonArray& givenImages,
     }
     ensureOpen();
     setBusy(true);
-    // the user's turn: what it posts in rooms may wake the other chats
-    ctx_->roomWoken = false;
+    // the user's turn: what it posts in rooms may wake the other chats (SessionListener sees the prompt in flight), and
+    // its direct messages are no longer a room's conversation
+    irc::userPrompted(ctx_.get());
     ctx_->lastActiveMs = QDateTime::currentMSecsSinceEpoch();
     if (entry_.title.isEmpty()) entry_.title = ChatIndex::titleFrom(text);
     entry_.lastActiveAt = QDateTime::currentMSecsSinceEpoch();
@@ -553,8 +565,10 @@ void ChatSession::persistEntry() {
 void ChatSession::setBusy(bool busy) {
     busy_ = busy;
     ctx_->running = busy;
-    if (!busy) {
-        ctx_->roomWoken = false;
+    if (busy) {
+        irc::runStarted(ctx_.get());  // a room answer it writes shows as typing while this run lasts
+    } else {
+        ctx_->waking = false;
         irc::runEnded(ctx_.get());  // done answering the room posts that woke it
     }
     Q_EMIT busyChanged(busy);
@@ -601,11 +615,6 @@ void ChatSession::drain() {
         const QString type = f.value(QStringLiteral("type")).toString();
         if (type == QLatin1String("rikugan_prompt_done")) {
             const QJsonObject st = f.value(QStringLiteral("state")).toObject();
-            const QString file = st.value(QStringLiteral("sessionFile")).toString();
-            if (!file.isEmpty() && file != entry_.sessionFile) {
-                entry_.sessionFile = file;
-                persistEntry();
-            }
             if (!st.isEmpty()) onState(st);
             finishPrompt(f.value(QStringLiteral("status")).toString(), f.value(QStringLiteral("error")).toString(),
                          f.value(QStringLiteral("text")).toString());
@@ -617,11 +626,6 @@ void ChatSession::drain() {
                 jobDone_.erase(jt);
             }
             const QJsonObject st = f.value(QStringLiteral("state")).toObject();
-            const QString file = st.value(QStringLiteral("sessionFile")).toString();
-            if (!file.isEmpty() && file != entry_.sessionFile) {
-                entry_.sessionFile = file;
-                persistEntry();
-            }
             if (!st.isEmpty()) onState(st);
             setBusy(false);
             if (fn) fn();
@@ -667,17 +671,18 @@ void ChatSession::drain() {
                 }
             }
             // a run omc started itself (a peer or room message woke the session, or a background result came): busy
-            // until its agent_end, then what waits runs
+            // until its agent_end, then what waits runs (SessionListener marked it a woken run)
             if (type == QLatin1String("agent_start") && !busy_) {
                 omcRun_ = true;
-                const bool woken = ctx_->roomWoken;
                 setBusy(true);
-                ctx_->roomWoken = woken;
             } else if (type == QLatin1String("agent_end") && omcRun_) {
                 omcRun_ = false;
                 setBusy(false);
                 startNext();
             }
+            // a run of this chat started (the user's or omc's): room messages it has not had yet reach it at its next
+            // step (those a woken run could not wake it with, those posted while it was busy elsewhere)
+            if (type == QLatin1String("agent_start") && irc::enabled() && ctx_->depth == 0) irc::deliverUnread(ctx_, false);
             // the context it uses now: after each turn, and as soon as a compaction ends (before the next turn)
             if ((type == QLatin1String("turn_end") || type == QLatin1String("auto_compaction_end") ||
                  type == QLatin1String("manual_compaction_end")) &&
@@ -693,6 +698,13 @@ void ChatSession::drain() {
 }
 
 void ChatSession::onState(const QJsonObject& st) {
+    // the session file omc wrote (lazily, after the first answer; also for a run a message woke): only once it is on
+    // disk, since a chat resumes from it
+    const QString file = st.value(QStringLiteral("sessionFile")).toString();
+    if (!file.isEmpty() && file != entry_.sessionFile && QFileInfo::exists(file)) {
+        entry_.sessionFile = file;
+        persistEntry();
+    }
     // a title omc gave the session while this chat was closed
     adoptTitle(st.value(QStringLiteral("sessionName")).toString());
     Q_EMIT stateChanged(st);

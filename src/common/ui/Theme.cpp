@@ -9,6 +9,8 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QProxyStyle>
+#include <QStyleOption>
 #include <QWidget>
 
 namespace rk::ui {
@@ -453,6 +455,50 @@ QString themeStylesheet() {
              "#rk_root QProgressBar::chunk { background: %5; border-radius: %3px; }")
              .arg(c(t.bg3), c(t.line2), r, c(t.fg2), c(t.accent));
     return s;
+}
+
+namespace {
+
+// The application's style (whatever it is when drawing) but item views' check boxes in the theme's colours.
+class ThemeCheckStyle : public QProxyStyle {
+public:
+    void drawPrimitive(PrimitiveElement pe, const QStyleOption* o, QPainter* p, const QWidget* w) const override {
+        if (pe != PE_IndicatorItemViewItemCheck) {
+            QProxyStyle::drawPrimitive(pe, o, p, w);
+            return;
+        }
+        const Theme& t = theme();
+        const bool enabled = o->state & State_Enabled;
+        const bool on = o->state & State_On, partial = o->state & State_NoChange;
+        // disabled: the same box, faded toward the background but still readable
+        const auto fade = [&](const QColor& c) { return enabled ? c : blend(c, t.bg, 0.45); };
+        const int side = std::min({o->rect.width(), o->rect.height(), 16}) - 2;
+        const QRectF box(o->rect.x() + (o->rect.width() - side) / 2.0 + 0.5, o->rect.y() + (o->rect.height() - side) / 2.0 + 0.5, side - 1,
+                         side - 1);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setPen(QPen(fade(on || partial ? t.accent : t.fg3), 1.2));
+        p->setBrush(fade(on || partial ? t.accent : t.bg));
+        p->drawRoundedRect(box, 3, 3);
+        p->setPen(QPen(fade(t.accentFg), 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p->setBrush(Qt::NoBrush);
+        const qreal x = box.x(), y = box.y(), s = box.width();
+        if (partial) {
+            p->drawLine(QPointF(x + s * 0.25, y + s * 0.5), QPointF(x + s * 0.75, y + s * 0.5));
+        } else if (on) {
+            const QPointF tick[] = {{x + s * 0.24, y + s * 0.52}, {x + s * 0.43, y + s * 0.71}, {x + s * 0.77, y + s * 0.3}};
+            p->drawPolyline(tick, 3);
+        }
+        p->restore();
+    }
+};
+
+}  // namespace
+
+void useThemeCheckBoxes(QWidget* view) {
+    auto* style = new ThemeCheckStyle;
+    style->setParent(view);
+    view->setStyle(style);
 }
 
 QIcon kindIcon(const QString& kind, const QColor& color) {

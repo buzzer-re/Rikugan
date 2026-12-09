@@ -14,6 +14,7 @@ struct ChatEntry {
     qint64 createdAt = 0;     // ms since epoch
     qint64 lastActiveAt = 0;
     QString forkedFrom;       // chat id
+    QString handle;           // its name in rooms ("amber-fox"), given when it first joins one (irc::handleOf)
 };
 
 class ChatIndex {
@@ -22,7 +23,8 @@ public:
     const QList<ChatEntry>& chats() const { return chats_; }
     const ChatEntry* find(const QString& chatId) const;
     ChatEntry create(const QString& forkedFrom = {});
-    void update(const ChatEntry& e);  // by chatId; saves
+    void update(const ChatEntry& e);  // by chatId; saves. The stored handle stays (setHandle gives it).
+    void setHandle(const QString& chatId, const QString& handle);  // saves
     void remove(const QString& chatId);
     QString dir() const { return dir_; }
 

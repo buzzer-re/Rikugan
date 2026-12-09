@@ -111,19 +111,34 @@ ToolResult listDatabases(ToolCall& call) {
 
 QString roomTime(qint64 ms) { return QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("yyyy-MM-dd HH:mm")); }
 
+// "amber-fox (a.bndb, "Decrypt config")"
+QString memberLine(const RoomMember& m) {
+    return m.title.isEmpty() ? QStringLiteral("%1 (%2)").arg(m.name, m.address) : QStringLiteral("%1 (%2, \"%3\")").arg(m.name, m.address, m.title);
+}
+
+// Runs `f` on the UI thread, where chats.json and the chats' handles live.
+template <typename F>
+auto onUiThread(ChatContext& chat, F&& f) {
+    if (!chat.db) throw ToolError(QStringLiteral("this chat has no database"));
+    return onMain(*chat.db->host, MainAccess::Read, std::forward<F>(f));
+}
+
 ToolResult listRooms(ToolCall& call) {
     ChatContext& chat = chatOf(call);
     QStringList lines;
     const QList<RoomInfo> rooms = RoomStore::instance().rooms();
     if (rooms.isEmpty()) {
-        lines << QStringLiteral("No rooms yet. write agent://#<room> starts one.");
+        lines << QStringLiteral("No rooms yet. create_room creates one with the chats you invite; write agent://#<room> creates one "
+                                "with every chat.");
     } else {
-        lines << QStringLiteral("Rooms, most recent first (read one with read_room):");
+        lines << QStringLiteral("Rooms, most recent first (read one with read_room; the user is in every room):");
         for (const RoomInfo& r : rooms) {
+            QStringList members;
+            for (const RoomMember& m : r.members) members << memberLine(m);
             QString line = QStringLiteral("- #%1  %2 message(s)  members: %3")
                                .arg(r.id)
                                .arg(r.messages)
-                               .arg(r.members.isEmpty() ? QStringLiteral("only the user") : r.members.join(QStringLiteral(", ")));
+                               .arg(members.isEmpty() ? QStringLiteral("only the user") : members.join(QStringLiteral(", ")));
             const QList<RoomMessage> last = RoomStore::instance().messages(r.id, 1);
             if (!last.isEmpty())
                 line += QStringLiteral("\n  last, %1 from %2: %3")
@@ -131,15 +146,96 @@ ToolResult listRooms(ToolCall& call) {
             lines << line;
         }
     }
-    QStringList others;
-    QString self;
-    for (const auto& db : databases::all()) {
-        const QString a = irc::databaseAddress(*db);
-        if (db == chat.db) self = a;
-        else others << a;
+    struct Here {
+        QList<RoomMember> chats;
+        QStringList addresses;
+        QString self;
+    };
+    const Here here = onUiThread(chat, [&] {
+        Here h;
+        h.chats = irc::openChats();
+        for (const auto& db : databases::all()) {
+            const QString a = irc::databaseAddress(*db);
+            if (db == chat.db) h.self = a;
+            h.addresses << a;
+        }
+        return h;
+    });
+    lines << QString() << QStringLiteral("Chats of the open databases (invite them with create_room by chat id or handle; write "
+                                         "agent://<handle> reaches one):");
+    for (const RoomMember& c : here.chats) {
+        const bool self = c.db == chat.dbId && c.chat == chat.chatId;
+        lines << QStringLiteral("- %1  chat %2  %3  \"%4\"%5")
+                     .arg(c.name.isEmpty() ? QStringLiteral("(no handle yet)") : c.name, c.chat, c.address,
+                          c.title.isEmpty() ? QStringLiteral("Untitled") : c.title, self ? QStringLiteral("  [this chat]") : QString());
     }
-    lines << QString() << QStringLiteral("This chat's database is %1. Other open databases (write agent://<address>): %2")
-                              .arg(self, others.isEmpty() ? QStringLiteral("none") : others.join(QStringLiteral(", ")));
+    const QString handle = chat.handle();
+    lines << QString()
+          << QStringLiteral("This chat is %1 in database %2. Open databases (write agent://<address>): %3")
+                 .arg(handle.isEmpty() ? QStringLiteral("not in a room yet (it gets a handle when it joins one)") : handle, here.self,
+                      here.addresses.join(QStringLiteral(", ")));
+    return ToolResult::ok(sanitize::stripInjectionMarkers(lines.join(QLatin1Char('\n'))));
+}
+
+ToolResult createRoom(ToolCall& call) {
+    ChatContext& chat = chatOf(call);
+    const QString id = RoomStore::slug(call.str("name"));
+    if (id.isEmpty()) throw ToolError(QStringLiteral("'name' needs letters or digits, e.g. loader-family"));
+    QStringList invite;
+    for (const QJsonValue& v : call.array("invite"))
+        if (const QString s = v.toString().trimmed(); !s.isEmpty()) invite << s;
+    const bool all = invite.isEmpty() || invite.contains(QStringLiteral("all"), Qt::CaseInsensitive);
+    struct Picked {
+        RoomMember me;
+        QList<RoomMember> members;
+        QStringList unknown;
+    };
+    const Picked picked = onUiThread(chat, [&] {
+        Picked p;
+        p.me = irc::memberOf(chat);
+        QStringList matched;
+        for (const RoomMember& c : irc::openChats()) {
+            QString token;
+            for (const QString& t : invite)
+                if (t == c.chat || (!c.name.isEmpty() && t.compare(c.name, Qt::CaseInsensitive) == 0)) token = t;
+            if (!token.isEmpty()) matched << token;
+            if ((!all && token.isEmpty()) || c.sameChat(p.me)) continue;
+            if (std::optional<RoomMember> m = irc::memberOf(c.db, c.chat)) p.members << *m;
+        }
+        for (const QString& t : invite)
+            if (t.compare(QLatin1String("all"), Qt::CaseInsensitive) != 0 && !matched.contains(t) && t != chat.chatId &&
+                t.compare(p.me.name, Qt::CaseInsensitive) != 0)
+                p.unknown << t;
+        return p;
+    });
+    if (!picked.unknown.isEmpty())
+        return ToolResult::error(QStringLiteral("Error: no open chat has the id or handle %1. list_rooms lists the chats you can invite.")
+                                     .arg(picked.unknown.join(QStringLiteral(", "))));
+    RoomStore& store = RoomStore::instance();
+    QString error;
+    std::optional<RoomInfo> info = store.create(id, picked.me.name, QList<RoomMember>{picked.me} + picked.members, &error);
+    const bool created = info.has_value();
+    QStringList kept;  // chats the user removed from the room: only the user invites them again
+    if (!info)
+        if (const std::optional<RoomInfo> existing = store.room(id)) {
+            if (existing->wasRemoved(picked.me.db, picked.me.chat))
+                return ToolResult::error(QStringLiteral("Error: the user removed this chat from #%1; only the user can invite it again.").arg(id));
+            QList<RoomMember> asked{picked.me};
+            for (const RoomMember& m : picked.members) {
+                if (existing->wasRemoved(m.db, m.chat)) kept << m.name;
+                else asked << m;
+            }
+            info = store.invite(id, asked, &error);
+        }
+    if (!info) return ToolResult::error(QStringLiteral("Error: %1.").arg(error));
+    QStringList lines{created ? QStringLiteral("Created #%1. Its members, who receive every post (write agent://#%1), and the user:").arg(id)
+                              : QStringLiteral("#%1 exists; the chats are invited. Its members, who receive every post (write "
+                                               "agent://#%1), and the user:")
+                                    .arg(id)};
+    for (const RoomMember& m : info->members)
+        lines << QStringLiteral("- ") + memberLine(m) + (m.sameChat(picked.me) ? QStringLiteral("  [this chat]") : QString());
+    if (!kept.isEmpty())
+        lines << QStringLiteral("Not invited, the user removed them from #%1: %2.").arg(id, kept.join(QStringLiteral(", ")));
     return ToolResult::ok(sanitize::stripInjectionMarkers(lines.join(QLatin1Char('\n'))));
 }
 
@@ -155,7 +251,8 @@ ToolResult readRoom(ToolCall& call) {
     QStringList lines{QStringLiteral("#%1: %2 message(s), the last %3, oldest first:").arg(room).arg(all.size()).arg(all.size() - first)};
     for (qsizetype i = first; i < all.size(); ++i) {
         const RoomMessage& m = all[i];
-        const QString to = m.replyTo.isEmpty() ? QString() : QStringLiteral(" (answering %1)").arg(authors.value(m.replyTo, QStringLiteral("an earlier post")));
+        QString to = m.replyTo.isEmpty() ? QString() : QStringLiteral(" (answering %1)").arg(authors.value(m.replyTo, QStringLiteral("an earlier post")));
+        if (m.type == QLatin1String("direct")) to = QStringLiteral(" (directly to %1)").arg(m.to);
         lines << QStringLiteral("[%1] %2%3: %4").arg(roomTime(m.ts), m.from == QLatin1String("you") ? QStringLiteral("user") : m.from, to, m.body);
     }
     return ToolResult::ok(sanitize::stripInjectionMarkers(lines.join(QLatin1Char('\n'))));
@@ -650,9 +747,18 @@ void registerChatTools(ToolRegistry& r) {
         0, 20000, researchNote});
     r.add(ToolSpec{
         "list_rooms", "chat",
-        "List the rooms the databases open here share (agent://#<room>), with members and each room's last message, "
-        "and the addresses of the open databases. history:// and read agent:// do not show rooms.",
+        "List the rooms shared by the chats of the databases open here (agent://#<room>), with their members by handle and "
+        "each room's last message, every chat you can invite or message (chat id, handle, title, database), and the "
+        "addresses of the open databases. history:// and read agent:// do not show rooms.",
         {}, 0, 20000, listRooms});
+    r.add(ToolSpec{
+        "create_room", "chat",
+        "Create a room with the chats you invite (or invite them into a room that exists). You and the user are always "
+        "in it; every post in it reaches each member chat. Returns the members with their handles.",
+        {ToolParam{"name", ToolParam::String, "The room's name, e.g. loader-family.", {}, {}, {}},
+         ToolParam{"invite", ToolParam::Array, "Chat ids or handles from list_rooms, or [\"all\"] for every chat of the open databases.",
+                   QJsonArray{QStringLiteral("all")}, {}, QJsonObject{{"type", "string"}}}},
+        0, 20000, createRoom});
     r.add(ToolSpec{
         "read_room", "chat",
         "Read a room's messages, oldest first: who wrote what and which post an answer answers. Post with write "
@@ -698,7 +804,8 @@ bool chatToolVisible(const ChatContext& chat, const QString& name) {
     if (name == QLatin1String("spawn_subagent")) return chat.depth == 0;
     // a host that opens a second database (Binary Ninja); a subagent on another database does not branch further
     if (name == QLatin1String("list_databases") || name == QLatin1String("open_database") ||
-        name == QLatin1String("ask_database") || name == QLatin1String("list_rooms") || name == QLatin1String("read_room"))
+        name == QLatin1String("ask_database") || name == QLatin1String("list_rooms") || name == QLatin1String("read_room") ||
+        name == QLatin1String("create_room"))
         return chat.depth == 0 && databases::canOpenTab();
     if (name == QLatin1String("record_patch") || name == QLatin1String("research_note")) return chat.toolShown(name);
     // the verifier judges one finding and changes nothing else; only it gives a verdict

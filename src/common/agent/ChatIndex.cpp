@@ -30,6 +30,7 @@ void ChatIndex::load() {
         e.createdAt = qint64(o.value(QStringLiteral("created_at")).toDouble());
         e.lastActiveAt = qint64(o.value(QStringLiteral("last_active_at")).toDouble());
         e.forkedFrom = o.value(QStringLiteral("forked_from")).toString();
+        e.handle = o.value(QStringLiteral("handle")).toString();
         chats_ << e;
     }
 }
@@ -44,6 +45,7 @@ void ChatIndex::save() const {
                       {"last_active_at", double(e.lastActiveAt)}};
         if (!e.forkedFrom.isEmpty()) o.insert(QStringLiteral("forked_from"), e.forkedFrom);
         if (e.titleByUser) o.insert(QStringLiteral("title_by_user"), true);
+        if (!e.handle.isEmpty()) o.insert(QStringLiteral("handle"), e.handle);
         a.append(o);
     }
     writeFileAtomic(indexPath(dir_), QJsonDocument(a).toJson(QJsonDocument::Indented));
@@ -68,7 +70,18 @@ ChatEntry ChatIndex::create(const QString& forkedFrom) {
 void ChatIndex::update(const ChatEntry& e) {
     for (ChatEntry& x : chats_)
         if (x.chatId == e.chatId) {
+            const QString handle = x.handle;  // a chat's copy of its entry may predate its handle
             x = e;
+            x.handle = handle;
+            save();
+            return;
+        }
+}
+
+void ChatIndex::setHandle(const QString& chatId, const QString& handle) {
+    for (ChatEntry& x : chats_)
+        if (x.chatId == chatId) {
+            x.handle = handle;
             save();
             return;
         }

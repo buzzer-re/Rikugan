@@ -26,6 +26,51 @@ std::mutex g_mu;                           // this process's writers; the lock f
 
 QString str(const QJsonObject& o, const char* k) { return o.value(QLatin1String(k)).toString(); }
 
+constexpr QLatin1String kRoomFile("/room.json");
+
+RoomInfo infoFrom(const QString& id, const QJsonObject& o) {
+    RoomInfo r;
+    r.id = id;
+    r.createdAt = qint64(o.value(QLatin1String("created_at")).toDouble());
+    r.createdBy = str(o, "created_by");
+    for (const QJsonValue& v : o.value(QLatin1String("members")).toArray()) {
+        const RoomMember m = RoomMember::fromJson(v.toObject());
+        if (!m.name.isEmpty() && !m.chat.isEmpty()) r.members << m;
+    }
+    for (const QJsonValue& v : o.value(QLatin1String("removed")).toArray()) r.removed << v.toString();
+    return r;
+}
+
+QJsonObject infoJson(const RoomInfo& r) {
+    QJsonArray members;
+    for (const RoomMember& m : r.members) members.append(m.toJson());
+    QJsonObject o{{"id", r.id}, {"created_at", double(r.createdAt)}, {"created_by", r.createdBy}, {"members", members}};
+    if (!r.removed.isEmpty()) o.insert(QStringLiteral("removed"), QJsonArray::fromStringList(r.removed));
+    return o;
+}
+
+QString chatKey(const QString& db, const QString& chat) { return db + QLatin1Char('/') + chat; }
+
+// Runs `fn` with the room's folder locked (this process's writers and the lock file). False with *error when the
+// folder cannot be made or the lock is held.
+template <typename F>
+bool locked(const QString& dir, bool make, QString* error, F&& fn) {
+    if (make) {
+        if (!ensureDir(dir)) {
+            *error = QStringLiteral("cannot create %1").arg(dir);
+            return false;
+        }
+        QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    }
+    QLockFile lock(dir + QStringLiteral("/.lock"));
+    lock.setStaleLockTime(10000);
+    if (!lock.tryLock(5000)) {
+        *error = QStringLiteral("the room is busy (its lock file is held)");
+        return false;
+    }
+    return fn();
+}
+
 // The messages in the log's last kTail bytes, oldest first. A damaged line is skipped: the others still read.
 QList<RoomMessage> readLog(const QString& file) {
     QFile f(file);
@@ -52,9 +97,29 @@ QList<RoomMessage> readLog(const QString& file) {
 QJsonObject RoomMessage::toJson() const {
     QJsonObject o{{"id", id}, {"ts", double(ts)}, {"room", room}, {"type", type}, {"from", from}, {"body", body}};
     if (!fromChat.isEmpty()) o.insert(QStringLiteral("from_chat"), fromChat);
+    if (!to.isEmpty()) o.insert(QStringLiteral("to"), to);
     if (!replyTo.isEmpty()) o.insert(QStringLiteral("reply_to"), replyTo);
+    if (hop > 0) o.insert(QStringLiteral("hop"), hop);
     return o;
 }
+
+QJsonObject RoomMember::toJson() const {
+    return QJsonObject{{"name", name}, {"db", db}, {"address", address}, {"chat", chat}, {"title", title}, {"delivered", double(delivered)}};
+}
+
+RoomMember RoomMember::fromJson(const QJsonObject& o) {
+    RoomMember m{str(o, "name"), str(o, "db"), str(o, "address"), str(o, "chat"), str(o, "title")};
+    m.delivered = qint64(o.value(QLatin1String("delivered")).toDouble());
+    return m;
+}
+
+const RoomMember* RoomInfo::member(const QString& db, const QString& chat) const {
+    for (const RoomMember& m : members)
+        if (m.db == db && m.chat == chat) return &m;
+    return nullptr;
+}
+
+bool RoomInfo::wasRemoved(const QString& db, const QString& chat) const { return removed.contains(chatKey(db, chat)); }
 
 RoomMessage RoomMessage::fromJson(const QJsonObject& o) {
     RoomMessage m;
@@ -64,7 +129,9 @@ RoomMessage RoomMessage::fromJson(const QJsonObject& o) {
     m.type = str(o, "type").isEmpty() ? QStringLiteral("post") : str(o, "type");
     m.from = str(o, "from");
     m.fromChat = str(o, "from_chat");
+    m.to = str(o, "to");
     m.replyTo = str(o, "reply_to");
+    m.hop = o.value(QLatin1String("hop")).toInt();
     m.body = str(o, "body");
     return m;
 }
@@ -102,6 +169,166 @@ ChangeNotifier* RoomStore::notifier() {
     return notifier_.data();
 }
 
+std::optional<RoomInfo> RoomStore::create(const QString& room, const QString& createdBy, const QList<RoomMember>& members, QString* error) {
+    const QString id = slug(room);
+    if (id.isEmpty()) {
+        *error = QStringLiteral("a room name needs letters or digits (e.g. #loader-family)");
+        return std::nullopt;
+    }
+    RoomInfo info;
+    info.id = id;
+    info.createdBy = createdBy;
+    info.createdAt = info.lastAt = QDateTime::currentMSecsSinceEpoch();
+    for (RoomMember m : members)
+        if (!info.member(m.db, m.chat)) {
+            m.delivered = info.createdAt - 1;  // every message of the room is after its creation
+            info.members << m;
+        }
+    QPointer<ChangeNotifier> n;
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        const QString dir = dirOf(id);
+        const bool ok = locked(dir, true, error, [&] {
+            if (QFileInfo::exists(dir + kRoomFile)) {
+                *error = QStringLiteral("#%1 exists already").arg(id);
+                return false;
+            }
+            return writeFileAtomic(dir + kRoomFile, QJsonDocument(infoJson(info)).toJson(QJsonDocument::Compact), 0600, error);
+        });
+        if (!ok) return std::nullopt;
+        n = notifier_;
+    }
+    if (n) ChangeNotifier::post(n, id);
+    return info;
+}
+
+template <typename F>
+std::optional<RoomInfo> RoomStore::change(const QString& room, QString* error, F&& fn) {
+    const QString id = slug(room);
+    std::optional<RoomInfo> out;
+    QPointer<ChangeNotifier> n;
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        const QString dir = dirOf(id);
+        if (id.isEmpty() || !QFileInfo::exists(dir + kRoomFile)) {
+            *error = QStringLiteral("there is no room #%1").arg(id);
+            return std::nullopt;
+        }
+        bool changed = false;
+        const bool ok = locked(dir, false, error, [&] {
+            bool read = false;
+            RoomInfo info = infoFrom(id, readJsonObject(dir + kRoomFile, &read));
+            if (!read) {
+                *error = QStringLiteral("#%1's room.json cannot be read").arg(id);
+                return false;
+            }
+            changed = fn(info, lastTsLocked(id));
+            out = info;
+            return !changed || writeFileAtomic(dir + kRoomFile, QJsonDocument(infoJson(info)).toJson(QJsonDocument::Compact), 0600, error);
+        });
+        if (!ok) return std::nullopt;
+        if (changed) n = notifier_;
+    }
+    if (n) ChangeNotifier::post(n, id);
+    return out;
+}
+
+std::optional<RoomInfo> RoomStore::invite(const QString& room, const QList<RoomMember>& members, QString* error) {
+    return change(room, error, [&](RoomInfo& info, qint64 last) {
+        bool changed = false;
+        for (RoomMember m : members) {
+            changed |= info.removed.removeAll(chatKey(m.db, m.chat)) > 0;
+            if (info.member(m.db, m.chat)) continue;
+            m.delivered = std::max(last, info.createdAt - 1);  // it starts with what is said from now on
+            info.members << m;
+            changed = true;
+        }
+        return changed;
+    });
+}
+
+std::optional<RoomInfo> RoomStore::remove(const QString& room, const QString& db, const QString& chat, QString* error) {
+    return change(room, error, [&](RoomInfo& info, qint64) {
+        info.members.removeIf([&](const RoomMember& m) { return m.db == db && m.chat == chat; });
+        if (!info.wasRemoved(db, chat)) info.removed << chatKey(db, chat);
+        return true;
+    });
+}
+
+void RoomStore::markDelivered(const QString& room, const QString& db, const QString& chat, qint64 ts) {
+    QString error;
+    change(room, &error, [&](RoomInfo& info, qint64) {
+        for (RoomMember& m : info.members)
+            if (m.db == db && m.chat == chat && ts > m.delivered) {
+                m.delivered = ts;
+                return true;
+            }
+        return false;
+    });
+}
+
+// What a member has not been given: the others' messages after its mark. A direct message is nobody's to receive from
+// the room (its recipient got it directly).
+static bool unreadBy(const RoomMessage& msg, const RoomMember& m) {
+    return msg.ts > m.delivered && msg.type != QLatin1String("direct") && msg.fromChat != m.chat &&
+           msg.from.compare(m.name, Qt::CaseInsensitive) != 0;
+}
+
+QList<RoomMessage> RoomStore::unread(const QString& room, const QString& db, const QString& chat) const {
+    const std::optional<RoomInfo> info = this->room(room);
+    const RoomMember* m = info ? info->member(db, chat) : nullptr;
+    if (!m) return {};
+    QList<RoomMessage> out;
+    for (const RoomMessage& msg : messages(room, 0))
+        if (unreadBy(msg, *m)) out << msg;
+    return out;
+}
+
+int RoomStore::unreadCount(const QString& room, const RoomMember& m) const {
+    int n = 0;
+    for (const RoomMessage& msg : messages(room, 0)) n += unreadBy(msg, m);
+    return n;
+}
+
+QStringList RoomStore::mentions(const QString& body, const RoomInfo& room) {
+    static const QRegularExpression at(QStringLiteral("(?<![\\w@])@([A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9])"));
+    QStringList out;
+    for (auto it = at.globalMatch(body); it.hasNext();) {
+        const QString name = it.next().captured(1).toLower();
+        if (out.contains(name)) continue;
+        for (const RoomMember& m : room.members)
+            if (m.name.compare(name, Qt::CaseInsensitive) == 0) {
+                out << name;
+                break;
+            }
+    }
+    return out;
+}
+
+// The newest message's ts of a room (g_mu held): read from the log once, then kept as messages are posted.
+qint64 RoomStore::lastTsLocked(const QString& id) {
+    if (const auto it = lastTs_.constFind(id); it != lastTs_.constEnd()) return *it;
+    const QList<RoomMessage> log = readLog(dirOf(id) + QStringLiteral("/messages.jsonl"));
+    qint64 last = 0;
+    for (const RoomMessage& m : log) last = std::max(last, m.ts);
+    lastTs_.insert(id, last);
+    return last;
+}
+
+std::optional<RoomInfo> RoomStore::room(const QString& room) const {
+    const QString id = slug(room);
+    if (id.isEmpty()) return std::nullopt;
+    QString file;
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        file = dirOf(id) + kRoomFile;
+    }
+    bool ok = false;
+    const QJsonObject o = readJsonObject(file, &ok);
+    if (!ok) return std::nullopt;
+    return infoFrom(id, o);
+}
+
 std::optional<RoomMessage> RoomStore::post(RoomMessage m, QString* error) {
     const QString id = slug(m.room);
     if (id.isEmpty()) {
@@ -116,50 +343,32 @@ std::optional<RoomMessage> RoomStore::post(RoomMessage m, QString* error) {
     if (m.body.size() > kMaxBody) m.body = m.body.left(kMaxBody) + QStringLiteral("\n[... cut at %1 characters]").arg(kMaxBody);
     m.room = id;
     m.id = QUuid::createUuid().toString(QUuid::Id128).left(12);
-    m.ts = QDateTime::currentMSecsSinceEpoch();
     QPointer<ChangeNotifier> n;
     {
         std::lock_guard<std::mutex> g(g_mu);
         const QString dir = dirOf(id);
-        if (!ensureDir(dir)) {
-            *error = QStringLiteral("cannot create %1").arg(dir);
+        if (!QFileInfo::exists(dir + kRoomFile)) {
+            *error = QStringLiteral("there is no room #%1").arg(id);
             return std::nullopt;
         }
-        QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-        QLockFile lock(dir + QStringLiteral("/.lock"));
-        lock.setStaleLockTime(10000);
-        if (!lock.tryLock(5000)) {
-            *error = QStringLiteral("the room is busy (its lock file is held)");
-            return std::nullopt;
-        }
-        // room.json: created once, the sender joins
-        bool ok = false;
-        QJsonObject info = readJsonObject(dir + QStringLiteral("/room.json"), &ok);
-        if (!ok) info = QJsonObject{{"id", id}, {"created_at", double(m.ts)}};
-        QJsonArray members = info.value(QStringLiteral("members")).toArray();
-        if (m.from != QLatin1String("you") && !m.from.isEmpty() && !members.contains(m.from)) {
-            members.append(m.from);
-            info.insert(QStringLiteral("members"), members);
-            ok = false;
-        }
-        if (!ok && !writeFileAtomic(dir + QStringLiteral("/room.json"), QJsonDocument(info).toJson(QJsonDocument::Compact), 0600, error))
-            return std::nullopt;
-        QFile log(dir + QStringLiteral("/messages.jsonl"));
-        if (!log.open(QIODevice::Append)) {
-            *error = QStringLiteral("cannot write %1: %2").arg(log.fileName(), log.errorString());
-            return std::nullopt;
-        }
-        log.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-        const QByteArray line = QJsonDocument(m.toJson()).toJson(QJsonDocument::Compact) + '\n';
-        if (log.write(line) != line.size() || !log.flush()) {
-            *error = QStringLiteral("cannot write %1: %2").arg(log.fileName(), log.errorString());
-            return std::nullopt;
-        }
-        // its answer is here: the sender is no longer typing in this room
-        if (auto it = typing_.find(id); it != typing_.end()) {
-            it->remove(m.from);
-            if (it->isEmpty()) typing_.erase(it);
-        }
+        // later than the room's last message: a member's delivered mark then names exactly what it has had
+        m.ts = std::max(QDateTime::currentMSecsSinceEpoch(), lastTsLocked(id) + 1);
+        const bool ok = locked(dir, false, error, [&] {
+            QFile log(dir + QStringLiteral("/messages.jsonl"));
+            if (!log.open(QIODevice::Append)) {
+                *error = QStringLiteral("cannot write %1: %2").arg(log.fileName(), log.errorString());
+                return false;
+            }
+            log.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            const QByteArray line = QJsonDocument(m.toJson()).toJson(QJsonDocument::Compact) + '\n';
+            if (log.write(line) != line.size() || !log.flush()) {
+                *error = QStringLiteral("cannot write %1: %2").arg(log.fileName(), log.errorString());
+                return false;
+            }
+            return true;
+        });
+        if (!ok) return std::nullopt;
+        lastTs_.insert(id, m.ts);
         n = notifier_;
     }
     if (n) ChangeNotifier::post(n, id);
@@ -175,18 +384,48 @@ QList<RoomInfo> RoomStore::rooms() const {
     QList<RoomInfo> out;
     for (const QFileInfo& fi : QDir(dir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         bool ok = false;
-        const QJsonObject info = readJsonObject(fi.absoluteFilePath() + QStringLiteral("/room.json"), &ok);
+        const QJsonObject info = readJsonObject(fi.absoluteFilePath() + kRoomFile, &ok);
         if (!ok || slug(fi.fileName()) != fi.fileName()) continue;
-        RoomInfo r;
-        r.id = fi.fileName();
-        r.createdAt = qint64(info.value(QLatin1String("created_at")).toDouble());
-        for (const QJsonValue& v : info.value(QLatin1String("members")).toArray()) r.members << v.toString();
+        RoomInfo r = infoFrom(fi.fileName(), info);
         const QList<RoomMessage> log = readLog(fi.absoluteFilePath() + QStringLiteral("/messages.jsonl"));
         r.messages = int(log.size());
         r.lastAt = log.isEmpty() ? r.createdAt : log.last().ts;
         out << r;
     }
     std::sort(out.begin(), out.end(), [](const RoomInfo& a, const RoomInfo& b) { return a.lastAt > b.lastAt; });
+    return out;
+}
+
+QList<RoomInfo> RoomStore::roomsWith(const QString& db, const QString& chat) const {
+    QString dir;
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        dir = root();
+    }
+    QList<RoomInfo> out;
+    for (const QFileInfo& fi : QDir(dir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        bool ok = false;
+        const QJsonObject info = readJsonObject(fi.absoluteFilePath() + kRoomFile, &ok);
+        if (!ok || slug(fi.fileName()) != fi.fileName()) continue;
+        RoomInfo r = infoFrom(fi.fileName(), info);
+        if (r.member(db, chat)) out << r;
+    }
+    return out;
+}
+
+QSet<QString> RoomStore::memberNames() const {
+    QString dir;
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        dir = root();
+    }
+    QSet<QString> out;
+    for (const QFileInfo& fi : QDir(dir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        bool ok = false;
+        const QJsonObject info = readJsonObject(fi.absoluteFilePath() + kRoomFile, &ok);
+        if (!ok) continue;
+        for (const RoomMember& m : infoFrom(fi.fileName(), info).members) out.insert(m.name.toLower());
+    }
     return out;
 }
 
@@ -209,41 +448,13 @@ std::optional<RoomMessage> RoomStore::message(const QString& room, const QString
     return std::nullopt;
 }
 
-void RoomStore::setTyping(const QString& room, const QString& who, bool typing) {
-    const QString id = slug(room);
-    if (id.isEmpty() || who.isEmpty()) return;
+void RoomStore::changed(const QString& room) {
     QPointer<ChangeNotifier> n;
     {
         std::lock_guard<std::mutex> g(g_mu);
-        QHash<QString, Typing>& in = typing_[id];
-        Typing& t = in[who];
-        const bool was = t.count > 0;
-        if (typing) {
-            ++t.count;
-            t.since = QDateTime::currentMSecsSinceEpoch();
-        } else if (t.count > 0) {
-            --t.count;
-        }
-        const bool now = t.count > 0;
-        if (!now) in.remove(who);
-        if (in.isEmpty()) typing_.remove(id);
-        if (was == now) return;
         n = notifier_;
     }
-    if (n) ChangeNotifier::post(n, id);
-}
-
-QStringList RoomStore::typing(const QString& room) const {
-    const QString id = slug(room);
-    const qint64 oldest = QDateTime::currentMSecsSinceEpoch() - kTypingMs;
-    QStringList out;
-    std::lock_guard<std::mutex> g(g_mu);
-    const auto it = typing_.constFind(id);
-    if (it == typing_.constEnd()) return out;
-    for (auto t = it->constBegin(); t != it->constEnd(); ++t)
-        if (t->count > 0 && t->since >= oldest) out << t.key();
-    out.sort(Qt::CaseInsensitive);
-    return out;
+    if (n) ChangeNotifier::post(n, slug(room));
 }
 
 }  // namespace rk

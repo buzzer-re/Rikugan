@@ -586,9 +586,10 @@ private Q_SLOTS:
 
         rk::RoomMessage m;
         m.room = "ui-room";
-        m.from = "payload.bin";
+        m.from = "amber-fox";
         m.body = "the key is at 0x40a000";
         QString error;
+        QVERIFY(rk::RoomStore::instance().create("ui-room", "you", {}, &error));
         QVERIFY(rk::RoomStore::instance().post(m, &error));
         QVERIFY2(rktest::waitFor([&] { return button->text().endsWith(QLatin1String(" 1")); }, 5000), qPrintable(button->text()));
         auto* page = panel.findChild<rk::ui::RoomsPage*>();
@@ -605,6 +606,7 @@ private Q_SLOTS:
         // a room message's card in the chat opens its room
         m.room = "other-room";
         m.body = "second room";
+        QVERIFY(rk::RoomStore::instance().create("other-room", "you", {}, &error));
         QVERIFY(rk::RoomStore::instance().post(m, &error));
         QVERIFY(rktest::waitFor([&] { return button->text().endsWith(QLatin1String(" 1")); }, 5000));
         Q_EMIT transcript(&panel)->openRequested(QStringLiteral("room"), QStringLiteral("ui-room"));

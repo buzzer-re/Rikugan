@@ -101,6 +101,7 @@ struct PanelCore::Impl {
     // the database's live chats: they belong to the ChatHub, the panel only shows them
     QHash<QString, Chat>& chats() const { return ChatHub::instance().chats(db ? db->dbId : QString()); }
     QString current;  // chat id; empty: no chat (the welcome screen)
+    QSet<QString> attached;  // the chats this panel follows (attachChat), until it turns to another database
 
     ConsoleHeader* header = nullptr;
     ChatManager* manager = nullptr;  // the full-window panel's list of every database's chats
@@ -322,8 +323,10 @@ struct PanelCore::Impl {
         return c.session;
     }
 
-    // This panel follows a hub chat (it shows whichever is current).
+    // This panel follows a hub chat (it shows whichever is current), once.
     void attachChat(const QString& id, const Chat& c) {
+        if (attached.contains(id)) return;
+        attached.insert(id);
         ChatSession* s = c.session;
         TranscriptModel* m = c.model;
         QObject::connect(s, &ChatSession::busyChanged, q, [this, id](bool) {
@@ -411,6 +414,7 @@ struct PanelCore::Impl {
     void removeChatObjects(const QString& id) {
         if (current == id) view->setTranscriptModel(emptyModel);
         ChatHub::instance().remove(db->dbId, id);
+        attached.remove(id);
     }
 
     // The panel turns to another database: this one's chats keep running in the hub, the panel stops following them.
@@ -423,6 +427,7 @@ struct PanelCore::Impl {
         view->setTranscriptModel(emptyModel);
         agents->setChat(nullptr);
         current.clear();
+        attached.clear();
     }
 
     // The database's chats: the live ones when the hub has them (back from another tab), else the saved ones
@@ -454,9 +459,9 @@ struct PanelCore::Impl {
             return;
         }
         QList<ChatEntry> entries = db->chats->chats();
-        // chats created and never used leave empty rows behind
+        // chats created and never used leave empty rows behind (not one a room message opened meanwhile)
         for (const ChatEntry& e : std::as_const(entries))
-            if (e.sessionFile.isEmpty() && e.title.isEmpty()) db->chats->remove(e.chatId);
+            if (e.sessionFile.isEmpty() && e.title.isEmpty() && !chats().contains(e.chatId)) db->chats->remove(e.chatId);
         entries = db->chats->chats();
         std::sort(entries.begin(), entries.end(), [](const ChatEntry& a, const ChatEntry& b) { return a.lastActiveAt > b.lastActiveAt; });
         for (const ChatEntry& e : std::as_const(entries)) addChat(e);
@@ -758,7 +763,7 @@ struct PanelCore::Impl {
         QSet<QString> hostTools;
         for (const QString& n : db->registry.names()) hostTools.insert(n);
         agentModel->setHostTools(hostTools);
-        agentModel->setAnsweringChat(chats().value(info->chatId).session);  // its cards (scripts) answer through the chat
+        agentModel->setAnsweringChat(chats().value(info->chatId).session);  // its cards (scripts, permissions) answer through the chat
         QObject::connect(agentModel, &TranscriptModel::activityChanged, q, [this, m = agentModel] {
             if (agentModel == m) syncActivity();
         });
@@ -1117,6 +1122,10 @@ void PanelCore::Impl::build() {
     QObject::connect(&ChatHub::instance(), &ChatHub::stateChanged, q, [this](const QString& id) {
         if (id == current) syncActivity();
     });
+    // a chat of the shown database that joined the hub elsewhere (a room message opened it)
+    QObject::connect(&ChatHub::instance(), &ChatHub::chatAdded, q, [this](const QString& dbId, const QString& chatId) {
+        if (db && dbId == db->dbId && ChatHub::instance().restored(dbId) && chats().contains(chatId)) attachChat(chatId, chats()[chatId]);
+    });
     QObject::connect(welcome, &WelcomeView::openRequested, q, [this](const QString& key) { openFromWelcome(key); });
 
     QObject::connect(manager, &ChatManager::chatActivated, q, [this](const QString& dbId, const QString& chatId) {
@@ -1233,6 +1242,13 @@ void PanelCore::Impl::build() {
         syncPageButtons();
     });
     QObject::connect(rooms, &RoomsPage::backRequested, q, [this] { leavePage(); });
+    // a room member's Open chat: the chat manager's path (another database's chat turns the panel to that database),
+    // then the chat shows instead of the page
+    QObject::connect(rooms, &RoomsPage::openChatRequested, q, [this](const QString& dbId, const QString& chatId) {
+        if (!databases::find(dbId)) return;
+        showChatOf(dbId, chatId);
+        if (pages->currentIndex() == kRoomsPage) leavePage();
+    });
     QObject::connect(rooms, &RoomsPage::unreadChanged, q, [this](int n) {
         roomsUnread = n;
         syncPageButtons();

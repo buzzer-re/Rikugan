@@ -1,5 +1,7 @@
 #include "common/agent/SessionListener.h"
 
+#include <algorithm>
+
 #include <QJsonArray>
 #include <QJsonDocument>
 
@@ -49,6 +51,18 @@ void SessionListener::onFrame(std::string_view type, const std::string& json) {
         }
         irc::outgoing(ctx_, s, QJsonDocument::fromJson(QByteArray::fromRawData(json.data(), qsizetype(json.size()))).object());
         return;
+    }
+    // a run starts: how deep it is in a chain of messages (a prompt of Rikugan's in flight: 0) is decided here, before
+    // any of its tool calls can send a message, never later on the UI thread
+    if (type == "agent_start" && ctx_) {
+        std::shared_ptr<OmcSession> s;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            s = session_.lock();
+        }
+        const int woken = ctx_->nextDepth.exchange(0);
+        ctx_->runDepth = s && s->busy() ? 0 : std::max(1, woken);
+        ctx_->waking = false;
     }
     FrameFn fn;
     {

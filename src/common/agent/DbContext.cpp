@@ -21,7 +21,6 @@ std::shared_ptr<DbContext> DbContext::create(std::unique_ptr<Host> host) {
     db->notebook = std::make_unique<Notebook>(db->sessionsDir() + QStringLiteral("/notebook.json"));
     db->verifier = std::make_unique<FindingVerifier>(db);
     db->artifactStore = std::make_unique<ArtifactStore>(db->sessionsDir() + QStringLiteral("/artifacts"));
-    db->responder = std::make_unique<RoomResponder>(db);
     ensureDir(db->scratchDir());
     AgentHome::syncHostSkills(db->scratchDir(), db->host->hostName());  // its host's own skills, for its chats only
     db->recordLocation();
@@ -31,7 +30,6 @@ std::shared_ptr<DbContext> DbContext::create(std::unique_ptr<Host> host) {
 
 void DbContext::stopBackgroundWork() {
     if (verifier) verifier->stop();
-    if (responder) responder->stop();
 }
 
 void DbContext::recordLocation() const {

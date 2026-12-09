@@ -666,7 +666,7 @@ void TranscriptModel::applyFrame(const QJsonObject& f) {
     } else if (type == QLatin1String("rikugan_artifact")) {
         upsertArtifact(f);
     } else if (type == QLatin1String("rikugan_room")) {
-        // a message between databases: sent from this chat ("out") or arrived in it ("in")
+        // a message between chats: sent from this chat ("out") or arrived in it ("in")
         TranscriptItem n;
         n.kind = ItemKind::Room;
         n.text = str(f, "body");
@@ -674,7 +674,12 @@ void TranscriptModel::applyFrame(const QJsonObject& f) {
         n.payload = QJsonObject{{"direction", str(f, "direction")},
                                 {"room", str(f, "room")},
                                 {"peer", str(f, "peer")},
-                                {"reached", f.value(QLatin1String("reached")).toInt(-1)}};
+                                {"reached", f.value(QLatin1String("reached")).toInt(-1)},
+                                {"unreachable", f.value(QLatin1String("unreachable")).toArray()}};
+        // the chats it could not reach, by name and why
+        QStringList missed;
+        for (const QJsonValue& v : n.payload.value(QLatin1String("unreachable")).toArray()) missed << v.toString();
+        if (!missed.isEmpty()) n.text += QStringLiteral("\n\n") + tr("Not reached: %1").arg(missed.join(QStringLiteral(", ")));
         append(std::move(n));
     } else if (type == QLatin1String("rikugan_research_note")) {
         TranscriptItem n;

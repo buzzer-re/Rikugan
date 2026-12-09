@@ -59,9 +59,12 @@ directory (`<scratch>/.omc/skills/<slug>/`), where omc finds it, and never into 
 - `system/shell.md` — section, added after `filesystem.md` when `bash` is enabled. No placeholders.
 - `system/databases.md` — section, added when the host can open a second database (Binary Ninja) and the chat is not a
   subagent: `list_databases`, `open_database`, `ask_database`. No placeholders.
-- `system/rooms.md` — section, added in the same hosts when the chat has the `write` tool: questions to another
-  database (`write agent://<address>`) and rooms (`write agent://#room`), both through omc's IRC bridge (`IrcBridge.h`).
+- `system/rooms.md` — section, added in the same hosts when the chat has the `write` tool: messages to another chat
+  (`write agent://<handle>`) or database (`write agent://<address>`), rooms (`write agent://#room`) and `create_room`,
+  all through omc's IRC bridge (`IrcBridge.h`).
   - `{{address}}` = this database's own address (its file name).
+  - `{{handle}}` = the chat's room handle in backticks (`` `amber-fox` ``), or, before it has one, a clause saying it
+    gets one when it first posts in or is invited to a room.
 - `system/host_mcp.md` — section, added when the user switched the database to the host's own MCP tools (Binary
   Ninja's MCP server, `HostMcp`) and the server listed tools.
   - `{{server}}` = the host's name (`Binary Ninja`).
@@ -175,10 +178,6 @@ directory (`<scratch>/.omc/skills/<slug>/`), where omc finds it, and never into 
 - `agents/verify_finding.md` — the task of the findings verifier (`src/common/agent/FindingVerifier.cpp`): a read-only agent with only the host tools, max turns 12, on the `verifier_model` setting (else the chat's model). It answers with `submit_verdict`.
   - `{{id}}`, `{{category}}`, `{{summary}}` = the finding's.
   - `{{address}}`, `{{function}}`, `{{evidence}}` = the finding's, or `(none)`. Summary and evidence pass `stripInjectionMarkers`.
-- `agents/room_answer.md` — the task of a database's room responder (`src/common/agent/IrcBridge.cpp`): a read-only agent with only the host tools, max turns 12, on the chat model. Its last message is the answer; `NO_ANSWER` sends none to a room (a direct question gets a "found nothing" note instead).
-  - `{{database}}` = this database's address; `{{from}}` = the asker's address, or `the user`.
-  - `{{where}}` = `directly to this database` or `in the room #<room>`; `{{message}}` = the question, markers stripped.
-  - `{{recent}}` = the room's last 10 messages (`- <from>: <text>`, each cut at 600 characters), or `(a direct question)`.
 
 ## Bulk renamer (`src/common/agent/BulkRenamer.cpp`)
 

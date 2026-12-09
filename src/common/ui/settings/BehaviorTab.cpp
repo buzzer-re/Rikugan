@@ -99,13 +99,13 @@ BehaviorTab::BehaviorTab(const RikuganConfig& cfg, QWidget* parent) : QWidget(pa
                                    "model from the Provider tab. It can only read the database."));
     form->addRow(verifyFindings_);
 
-    roomsAutoAnswer_ = new QCheckBox(tr("Send room posts to the other open databases"));
+    roomsAutoAnswer_ = new QCheckBox(tr("Send room posts to the chats in the room"));
     roomsAutoAnswer_->setObjectName(QStringLiteral("roomsAutoAnswer"));
     roomsAutoAnswer_->setChecked(cfg.roomsAutoAnswer);
-    roomsAutoAnswer_->setToolTip(tr("When a chat or you post in a room, a chat of each other database open in Binary "
-                                    "Ninja receives the post (an idle one wakes up), or a read-only agent reads it where "
-                                    "no chat is open, and answers when its binary can tell. Each answer is a model run. "
-                                    "Off, posts stay in the room. Direct messages to a database are always delivered."));
+    roomsAutoAnswer_->setToolTip(tr("When a chat or you post in a room, every other chat in the room receives the post (an idle "
+                                    "one wakes up, a closed one reopens) and answers when its binary can tell. Each answer is "
+                                    "a model run. Off, posts stay in the room. Direct messages to a chat or a database are "
+                                    "always delivered."));
     form->addRow(roomsAutoAnswer_);
     roomsAutoAnswer_->setVisible(irc::enabled());  // rooms need several databases in one host
 

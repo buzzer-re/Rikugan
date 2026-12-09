@@ -1,33 +1,35 @@
 #include "common/agent/IrcBridge.h"
 
+#include <algorithm>
 #include <map>
+#include <set>
+#include <mutex>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QMetaObject>
+#include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QSet>
 
 #include "common/agent/ChatContext.h"
+#include "common/agent/ChatIndex.h"
 #include "common/agent/Databases.h"
 #include "common/agent/DbContext.h"
-#include "common/agent/Rooms.h"
-#include "common/agent/Subagents.h"
-#include "common/agent/SystemPrompt.h"
 #include "common/config/RikuganConfig.h"
+#include "common/host/Host.h"
 #include "common/omc/OmcSession.h"
 #include "common/security/Sanitize.h"
 #include "common/tools/Tool.h"
-#include "common/util/Log.h"
 #include "common/util/ModuleLifetime.h"
 
 namespace rk {
 
 namespace {
 
-constexpr int kAnswerTurns = 12;
-constexpr int kRecentInPrompt = 10;
 constexpr qsizetype kCardBody = 600;
 
 using Chats = std::vector<std::shared_ptr<ChatContext>>;
@@ -38,6 +40,17 @@ using Dbs = std::vector<std::shared_ptr<DbContext>>;
 template <typename T>
 void releaseOnUi(T&& keep) {
     QMetaObject::invokeMethod(uiAnchor(), [k = std::forward<T>(keep)] {}, Qt::QueuedConnection);
+}
+
+// Runs `f` on the UI thread (the host's main thread; inline there) and returns its value: chats.json, the chats'
+// sessions and the opener live there. nullopt when Rikugan is shutting down.
+template <typename F>
+auto onUi(const ChatContext& chat, F&& f) -> std::optional<std::invoke_result_t<F&>> {
+    try {
+        return onMain(*chat.db->host, MainAccess::Read, std::forward<F>(f));
+    } catch (const ToolError&) {
+        return std::nullopt;
+    }
 }
 
 QString baseName(const DbContext& db) {
@@ -59,16 +72,11 @@ QString addressIn(const DbContext& db, const Dbs& all) {
     return before ? QStringLiteral("%1-%2").arg(base).arg(before + 1) : base;
 }
 
-// Messages from other databases are data from other binaries: markers stripped before they reach a model.
+// Messages from other chats are data from other binaries: markers stripped before they reach a model.
 QString clean(const QString& s) { return sanitize::stripInjectionMarkers(s).trimmed(); }
 
-QString recentOf(const QString& room, const QString& skipId) {
-    QStringList lines;
-    for (const RoomMessage& m : RoomStore::instance().messages(room, kRecentInPrompt + 1)) {
-        if (m.id == skipId) continue;
-        lines << QStringLiteral("- %1: %2").arg(m.from, clean(m.body).left(600));
-    }
-    return lines.isEmpty() ? QStringLiteral("(none)") : lines.join(QLatin1Char('\n'));
+bool isUserName(const QString& s) {
+    return s.compare(QLatin1String("user"), Qt::CaseInsensitive) == 0 || s.compare(QLatin1String("you"), Qt::CaseInsensitive) == 0;
 }
 
 // ---- the chats that take messages ----
@@ -85,8 +93,14 @@ struct Registry {
         std::weak_ptr<ChatContext> asker;  // the chat that posted (none for the user's posts)
     };
     std::map<std::pair<const ChatContext*, QString>, Pending> replies;
-    // The rooms a chat is typing in (its run was woken by their posts), cleared when the run ends: (room, address).
-    std::map<const ChatContext*, std::vector<std::pair<QString, QString>>> typingBy;
+    // The rooms a chat is writing an answer in: a room message woke it, and it has not posted there since. It shows as
+    // typing there only while its run goes on (irc::typing); its run's end, its post or leaving the room ends it.
+    std::map<const ChatContext*, std::set<QString>> answering;
+    // The room a chat's conversation is in: the room whose messages it was last given, or the room of the direct
+    // message from a chat in that conversation. Its direct messages to the room's other members go into the room too
+    // (type "direct"), so the user follows the whole conversation there. Cleared when the user prompts the chat.
+    std::map<const ChatContext*, QString> roomOf;
+    irc::ChatOpener opener;
 };
 
 Registry& registry() {
@@ -106,6 +120,13 @@ Chats liveChats() {
 
 bool same(const std::weak_ptr<ChatContext>& w, const std::shared_ptr<ChatContext>& c) {
     return !w.owner_before(c) && !c.owner_before(w);
+}
+
+// A chat whose session is open, by database and chat id.
+std::shared_ptr<ChatContext> liveChat(const QString& dbId, const QString& chatId) {
+    for (const std::shared_ptr<ChatContext>& c : liveChats())
+        if (c->dbId == dbId && c->chatId == chatId && !c->session.expired()) return c;
+    return nullptr;
 }
 
 // The chat of `db` that hears a message from `fromDbId`: the one that asked that database last (the message is its
@@ -128,19 +149,84 @@ std::shared_ptr<ChatContext> listenerOf(const std::shared_ptr<DbContext>& db, co
     return best;
 }
 
+// A chat whose session is closed opens to take a message (the UI's opener). UI thread.
+std::shared_ptr<ChatContext> openChat(const std::shared_ptr<DbContext>& db, const QString& chatId) {
+    if (std::shared_ptr<ChatContext> c = liveChat(db->dbId, chatId)) return c;
+    irc::ChatOpener opener;
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        opener = r.opener;
+    }
+    return opener ? opener(db, chatId) : nullptr;
+}
+
+// The chat of `db` a message to the database goes to when none is open: its most recently used one, else its newest,
+// else a new one. UI thread.
+QString chatToOpen(const std::shared_ptr<DbContext>& db) {
+    const ChatEntry* best = nullptr;
+    for (const ChatEntry& e : db->chats->chats()) {
+        const bool used = !e.sessionFile.isEmpty() || !e.title.isEmpty();
+        const bool bestUsed = best && (!best->sessionFile.isEmpty() || !best->title.isEmpty());
+        if (!best || (used && !bestUsed) ||
+            (used == bestUsed && std::max(e.lastActiveAt, e.createdAt) > std::max(best->lastActiveAt, best->createdAt)))
+            best = &e;
+    }
+    return best ? best->chatId : db->chats->create().chatId;
+}
+
+// ---- handles ----
+
+const char* const kAdjectives[] = {"amber", "azure", "bold",   "brisk", "calm",   "clever", "coral",   "crimson", "dusky",  "eager",
+                                   "gentle", "golden", "hazel", "ivory", "jade",  "keen",   "lively",  "lucky",   "misty",  "nimble",
+                                   "olive", "quiet",  "rapid",  "rosy",  "rusty", "sage",   "scarlet", "silver",  "sleek",  "snowy",
+                                   "stormy", "sunny", "swift",  "tawny", "teal",  "velvet", "violet",  "wild",    "witty",  "zesty"};
+const char* const kAnimals[] = {"badger", "beaver", "bison",  "crane",   "falcon", "ferret", "finch", "fox",    "gecko",  "heron",
+                                "ibis",   "jackal", "koala",  "lemur",   "lynx",   "marten", "mole",  "moose",  "newt",   "ocelot",
+                                "orca",   "osprey", "otter",  "owl",     "panda",  "puffin", "quail", "raven",  "robin",  "seal",
+                                "shrike", "sparrow", "stoat", "swan",    "tapir",  "tern",   "viper", "walrus", "wren",   "yak"};
+
+// A handle no chat of the open databases, no attached chat and no room member has. UI thread.
+QString freshHandle() {
+    QSet<QString> taken = RoomStore::instance().memberNames();
+    for (const std::shared_ptr<DbContext>& db : databases::all())
+        for (const ChatEntry& e : db->chats->chats())
+            if (!e.handle.isEmpty()) taken.insert(e.handle.toLower());
+    for (const std::shared_ptr<ChatContext>& c : liveChats()) taken.insert(c->handle().toLower());
+    QRandomGenerator* rnd = QRandomGenerator::global();
+    const QString base = QStringLiteral("%1-%2").arg(QLatin1String(kAdjectives[rnd->bounded(int(std::size(kAdjectives)))]),
+                                                    QLatin1String(kAnimals[rnd->bounded(int(std::size(kAnimals)))]));
+    QString h = base;
+    for (int n = 2; taken.contains(h); ++n) h = QStringLiteral("%1-%2").arg(base).arg(n);
+    return h;
+}
+
+// ---- delivery ----
+
 // A message into a chat's session, as omc delivers a peer's: a busy chat reads it at its next step, an idle one is
-// woken, and that run wakes nobody else.
-bool deliver(ChatContext& to, const QString& from, const QString& body, bool broadcast, bool progress = false) {
+// woken, and that run is one deeper than the run that sent it (`hop`, ChatContext::runDepth). A session that is still
+// opening takes it once omc has it.
+bool deliver(ChatContext& to, const QString& from, const QString& body, bool broadcast, int hop, bool progress = false) {
     const std::shared_ptr<OmcSession> s = to.session.lock();
-    if (!s) return false;
-    if (!to.running) to.roomWoken = true;
-    s->sendControl(QJsonObject{{"type", "irc_deliver"}, {"from", from}, {"body", body}, {"broadcast", broadcast}, {"progress", progress}});
+    if (!s || s->closed()) return false;
+    if (!to.running) to.waking = true;  // its run starts soon: the live-session limit leaves it open
+    // the next run omc starts for it is at least one deeper, whatever the UI thread knows of its runs yet (omc may end
+    // the current one before it reads this, and start another for it); a prompt starts at 0 again
+    for (int d = to.nextDepth.load(); d < hop + 1 && !to.nextDepth.compare_exchange_weak(d, hop + 1);) {
+    }
+    const QJsonObject frame{{"type", "irc_deliver"}, {"from", from}, {"body", body}, {"broadcast", broadcast}, {"progress", progress}};
+    if (s->isOpen()) s->sendControl(frame);
+    else s->post([frame](OmcSession& o) { o.sendControl(frame); });
     return true;
 }
 
+// Whether what `chat`'s run sends may wake an idle chat (the loop guard).
+bool canWake(const ChatContext& chat) { return chat.runDepth < irc::kMaxWakeDepth; }
+
 // A message's card in a chat's transcript: "out" in the chat that sent it, "in" where it arrived. `room` empty: a
-// message to or from one database (`peer`).
-void card(const ChatContext& c, const char* direction, const QString& room, const QString& peer, const QString& body, int reached = -1) {
+// message to or from one chat or database (`peer`).
+void card(const ChatContext& c, const char* direction, const QString& room, const QString& peer, const QString& body,
+          int reached = -1, const QStringList& unreachable = {}) {
     if (!c.ui) return;
     QJsonObject e{{"type", "rikugan_room"},
                   {"direction", QString::fromLatin1(direction)},
@@ -148,41 +234,159 @@ void card(const ChatContext& c, const char* direction, const QString& room, cons
                   {"peer", peer},
                   {"body", clean(body).left(kCardBody)}};
     if (reached >= 0) e.insert(QStringLiteral("reached"), reached);
+    if (!unreachable.isEmpty()) e.insert(QStringLiteral("unreachable"), QJsonArray::fromStringList(unreachable));
     c.ui->postUiEvent(e);
 }
 
-// A room post reaches one chat of each other open database, or its responder when it has none. A post from a run
-// that a message woke reaches only busy chats. Returns how many databases it reached.
-int spread(const RoomMessage& posted, const std::shared_ptr<DbContext>& fromDb, const std::weak_ptr<ChatContext>& asker,
-           bool mayWake, const Chats& chats, const Dbs& dbs) {
-    if (!RikuganConfig::instance().roomsAutoAnswer) return 0;
-    // the user is "you" in the room; to an agent, the user
-    const QString from = posted.from == QLatin1String("you") ? QStringLiteral("user") : posted.from;
-    const QString text = QStringLiteral("[#%1] %2").arg(posted.room, clean(posted.body));
-    int reached = 0;
-    for (const std::shared_ptr<DbContext>& db : dbs) {
-        if (db == fromDb) continue;
-        if (const std::shared_ptr<ChatContext> c = listenerOf(db, chats, {})) {
-            const bool idle = !c->running;
-            if (idle && !mayWake) continue;  // it reads the room when it next runs
-            if (!deliver(*c, from, text, true)) continue;
-            card(*c, "in", posted.room, posted.from, posted.body);
-            ++reached;
-            const QString address = addressIn(*db, dbs);
-            {
-                Registry& r = registry();
-                std::lock_guard<std::mutex> g(r.mu);
-                r.replies[{c.get(), from.toLower()}] = Registry::Pending{posted.room, posted.id, asker};
-                // woken for this post: its run is the answer being written
-                if (idle) r.typingBy[c.get()].emplace_back(posted.room, address);
-            }
-            if (idle) RoomStore::instance().setTyping(posted.room, address, true);
-        } else if (mayWake && db->responder &&
-                   db->responder->enqueue(RoomResponder::Question{posted.from, posted.room, posted.id, posted.body, asker, {}})) {
-            ++reached;
+// ---- room delivery: every member has the room's messages it has not had (RoomMember::delivered) ----
+
+constexpr int kBacklog = 8;  // more unread than this: a note for the older ones, then these
+
+// Marks `chat` as writing an answer in `room`, or no longer, and redraws the room when that changes.
+void setAnswering(const ChatContext* chat, const QString& room, bool on) {
+    bool changed = false;
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        if (on) {
+            changed = r.answering[chat].insert(room).second;
+        } else if (const auto it = r.answering.find(chat); it != r.answering.end()) {
+            changed = it->second.erase(room) > 0;
+            if (it->second.empty()) r.answering.erase(it);
         }
     }
-    return reached;
+    if (changed) RoomStore::instance().changed(room);
+}
+
+// Ends every answer `chat` was writing (its run ended, its session closed) and redraws those rooms.
+void dropAnswering(const ChatContext* chat) {
+    std::set<QString> rooms;
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        if (const auto it = r.answering.find(chat); it != r.answering.end()) {
+            rooms = std::move(it->second);
+            r.answering.erase(it);
+        }
+    }
+    for (const QString& room : rooms) RoomStore::instance().changed(room);
+}
+
+std::mutex& pumpMutex() {
+    static std::mutex* m = new std::mutex;  // never destroyed, as the registry
+    return *m;
+}
+
+// The chat that posted `m`, while its session is open (an answer goes back to it).
+std::weak_ptr<ChatContext> senderOf(const RoomInfo& room, const RoomMessage& m) {
+    if (m.fromChat.isEmpty()) return {};
+    for (const RoomMember& x : room.members)
+        if (x.chat == m.fromChat) return liveChat(x.db, x.chat);
+    return {};
+}
+
+// Gives `c` its unread room messages, oldest first, as messages from their senders, and moves its marks past what it
+// got. An idle chat is woken by them, unless `mayWake` is false: then they wait for its next run. One delivery at a
+// time in the process, so a message goes to a chat once. Any thread but the UI's (it reads the logs).
+void pump(const std::shared_ptr<ChatContext>& c, bool mayWake) {
+    std::lock_guard<std::mutex> one(pumpMutex());
+    if (!RikuganConfig::instance().roomsAutoAnswer) return;
+    if (const std::shared_ptr<OmcSession> s = c->session.lock(); !s || s->closed()) return;  // when it opens
+    RoomStore& store = RoomStore::instance();
+    for (const RoomInfo& room : store.roomsWith(c->dbId, c->chatId)) {
+        const RoomMember* me = room.member(c->dbId, c->chatId);
+        const QList<RoomMessage> unread = store.unread(room.id, c->dbId, c->chatId);
+        if (!me || unread.isEmpty()) continue;
+        const bool idle = !c->running;
+        if (idle && !mayWake) continue;
+        if (c->handle().isEmpty()) c->setHandle(me->name);
+        // one delivery for what the room has for it: one wake and one run (omc may split separate deliveries over two
+        // runs), at the depth of the deepest message in it. One message comes from its sender; several come from the
+        // room, each line naming its sender
+        const qsizetype first = std::max<qsizetype>(0, unread.size() - kBacklog);
+        auto senderName = [](const RoomMessage& m) { return m.from == QLatin1String("you") ? QStringLiteral("user") : m.from; };
+        int hop = 0;
+        for (const RoomMessage& m : unread) hop = std::max(hop, m.hop);
+        QString from, body;
+        if (unread.size() == 1) {
+            from = senderName(unread.first());
+            body = QStringLiteral("[#%1] %2").arg(room.id, clean(unread.first().body));
+        } else {
+            from = QStringLiteral("#") + room.id;
+            QStringList lines;
+            if (first > 0)
+                lines << QStringLiteral("[#%1] %2 earlier messages you have not seen are in the room; read_room shows them.")
+                             .arg(room.id)
+                             .arg(first);
+            for (qsizetype i = first; i < unread.size(); ++i)
+                lines << QStringLiteral("[#%1] %2: %3").arg(room.id, senderName(unread[i]), clean(unread[i].body));
+            body = lines.join(QStringLiteral("\n\n"));
+        }
+        if (!deliver(*c, from, body, true, hop)) continue;  // closed meanwhile: they wait
+        for (qsizetype i = first; i < unread.size(); ++i) {
+            const RoomMessage& m = unread[i];
+            card(*c, "in", room.id, m.from, m.body);
+            const std::weak_ptr<ChatContext> poster = senderOf(room, m);  // takes the registry's lock itself
+            Registry& r = registry();
+            std::lock_guard<std::mutex> g(r.mu);
+            r.replies[{c.get(), senderName(m).toLower()}] = Registry::Pending{room.id, m.id, poster};
+            r.roomOf[c.get()] = room.id;
+        }
+        store.markDelivered(room.id, c->dbId, c->chatId, unread.last().ts);
+        if (idle) setAnswering(c.get(), room.id, true);  // woken by the room: its run is the answer being written
+    }
+}
+
+// A room post reaches every chat in the room but the sender's: an open one now, a closed one by opening it (its unread
+// messages go to it as it opens). A post that names members (`@handle`, `mentioned`) wakes only them: the others read
+// it at their next run. A post from a run kMaxWakeDepth messages from the user wakes no idle chat: those get it at
+// their next run. A chat whose database is closed gets it when that database and the chat open again. UI thread.
+irc::Reach spread(const QList<RoomMember>& members, const QStringList& mentioned, const std::shared_ptr<ChatContext>& sender,
+                  bool mayWake) {
+    irc::Reach out;
+    if (!RikuganConfig::instance().roomsAutoAnswer) {
+        out.off = true;
+        return out;
+    }
+    for (const RoomMember& m : members) {
+        const bool named = mentioned.isEmpty() || mentioned.contains(m.name.toLower());
+        const bool wake = mayWake && named;
+        const QString later = named ? m.name : QStringLiteral("%1 (not mentioned: at its next run)").arg(m.name);
+        if (sender && m.db == sender->dbId && m.chat == sender->chatId) continue;
+        const std::shared_ptr<DbContext> db = databases::find(m.db);
+        if (!db || db->dbId != m.db) {
+            out.waiting << QStringLiteral("%1 (%2 is not open)").arg(m.name, m.address);
+            continue;
+        }
+        if (!db->chats->find(m.chat)) {
+            out.unreachable << QStringLiteral("%1 (its chat was deleted)").arg(m.name);
+            continue;
+        }
+        if (const std::shared_ptr<ChatContext> c = liveChat(m.db, m.chat)) {
+            if (c->running || wake) {
+                irc::deliverUnread(c, wake);
+                out.reached << m.name;
+            } else {
+                out.waiting << later;
+            }
+            continue;
+        }
+        if (!wake) {
+            out.waiting << later;
+            continue;
+        }
+        if (openChat(db, m.chat)) out.reached << m.name;  // opening it delivers (irc::attach)
+        else out.unreachable << QStringLiteral("%1 (its chat could not be opened)").arg(m.name);
+    }
+    return out;
+}
+
+QString notReached(const irc::Reach& r) {
+    QString s;
+    if (!r.waiting.isEmpty())
+        s += QStringLiteral(" Waiting for (they get it when they next run or open): %1.").arg(r.waiting.join(QStringLiteral(", ")));
+    if (!r.unreachable.isEmpty()) s += QStringLiteral(" Not reached: %1.").arg(r.unreachable.join(QStringLiteral(", ")));
+    return s;
 }
 
 struct Routed {
@@ -190,46 +394,107 @@ struct Routed {
     QString text;
 };
 
-Routed toRoom(const std::shared_ptr<ChatContext>& chat, const QString& me, const QString& room, const QString& body, bool progress,
-              const Chats& chats, const Dbs& dbs) {
+// This chat's handle, given now when it has none. Empty when Rikugan is shutting down.
+QString handleOf(const std::shared_ptr<ChatContext>& chat) {
+    const QString h = chat->handle();
+    if (!h.isEmpty()) return h;
+    return onUi(*chat, [&] { return irc::memberOf(*chat).name; }).value_or(QString());
+}
+
+Routed toRoom(const std::shared_ptr<ChatContext>& chat, const QString& room, const QString& body, bool progress) {
+    const QString id = RoomStore::slug(room);
+    if (id.isEmpty()) return {false, QStringLiteral("Failed: a room name needs letters or digits (e.g. #loader-family).")};
     {
         // posting in the room answers the posts this chat got from it: its later messages are its own again
-        const QString id = RoomStore::slug(room);
         Registry& r = registry();
         std::lock_guard<std::mutex> g(r.mu);
         std::erase_if(r.replies, [&](const auto& e) { return e.first.first == chat.get() && e.second.room == id; });
     }
-    RoomMessage m;
-    m.room = room;
-    m.from = me;
-    m.fromChat = chat->chatId;
-    m.body = body;
+    RoomStore& store = RoomStore::instance();
+    // who this chat is in rooms, and, for a room that does not exist yet, every chat it invites
+    struct Join {
+        RoomMember me;
+        QList<RoomMember> everyone;
+        bool fresh = false;
+        bool member = false;
+        bool removed = false;
+    };
+    const std::optional<Join> join = onUi(*chat, [&] {
+        Join j;
+        j.me = irc::memberOf(*chat);
+        const std::optional<RoomInfo> existing = store.room(id);
+        j.fresh = !existing;
+        j.member = existing && existing->member(j.me.db, j.me.chat);
+        j.removed = existing && !j.member && existing->wasRemoved(j.me.db, j.me.chat);
+        if (j.fresh)
+            for (const RoomMember& c : irc::openChats())
+                if (!c.sameChat(j.me))
+                    if (std::optional<RoomMember> m = irc::memberOf(c.db, c.chat)) j.everyone << *m;
+        return j;
+    });
+    if (!join) return {false, QStringLiteral("Failed: Rikugan is shutting down.")};
+    if (join->removed)
+        return {false, QStringLiteral("Failed: the user removed this chat from #%1, so it cannot post there. Only the user can "
+                                      "invite it again.")
+                           .arg(id)};
     QString error;
-    const std::optional<RoomMessage> posted = RoomStore::instance().post(m, &error);
+    std::optional<RoomInfo> info;
+    if (join->fresh) info = store.create(id, join->me.name, QList<RoomMember>{join->me} + join->everyone, &error);
+    const bool created = info.has_value();
+    // a room that existed (or that another chat created meanwhile): this chat joins it
+    if (!info && !join->member) info = store.invite(id, {join->me}, &error);
+    else if (!info) info = store.room(id);
+    if (!info) return {false, QStringLiteral("Failed: %1.").arg(error.isEmpty() ? QStringLiteral("#%1 cannot be read").arg(id) : error)};
+    RoomMessage m;
+    m.room = id;
+    m.from = join->me.name;
+    m.fromChat = chat->chatId;
+    m.hop = chat->runDepth;
+    m.body = body;
+    setAnswering(chat.get(), id, false);  // its answer is here
+    const std::optional<RoomMessage> posted = store.post(m, &error);
     if (!posted) return {false, QStringLiteral("Failed: %1.").arg(error)};
-    const bool mayWake = !chat->roomWoken;
-    const int reached = progress ? 0 : spread(*posted, chat->db, chat, mayWake, chats, dbs);
-    card(*chat, "out", posted->room, {}, posted->body, reached);
-    if (reached)
-        return {true, QStringLiteral("Posted to #%1. It reached %2 other database(s); their agents answer in the room, and an "
-                                     "answer meant for you comes as a message from that database. read_room shows the room.")
-                          .arg(posted->room)
-                          .arg(reached)};
-    if (dbs.size() < 2)
-        return {true, QStringLiteral("Posted to #%1. No other database is open here; the post stays in the room.").arg(posted->room)};
-    if (!mayWake)
-        return {true, QStringLiteral("Posted to #%1. This run began with a message, so it wakes no idle chat: the other "
-                                     "databases read the post when they next run.")
-                          .arg(posted->room)};
-    return {true, QStringLiteral("Posted to #%1. It reached no other database (room messages are turned off in Settings); "
-                                 "the post stays in the room.")
-                      .arg(posted->room)};
+    const bool mayWake = canWake(*chat);
+    irc::Reach reach;
+    if (!progress)
+        reach = onUi(*chat, [&] { return spread(info->members, RoomStore::mentions(posted->body, *info), chat, mayWake); })
+                    .value_or(irc::Reach{});
+    card(*chat, "out", posted->room, {}, posted->body, int(reach.reached.size()), reach.unreachable + reach.waiting);
+
+    QString head = QStringLiteral("Posted to #%1 as %2.").arg(posted->room, join->me.name);
+    if (created)
+        head = QStringLiteral("Created #%1 with every chat of the open databases (%2 besides you) and the user, and posted in it as %3.")
+                   .arg(posted->room)
+                   .arg(info->members.size() - 1)
+                   .arg(join->me.name);
+    else if (!join->member)
+        head = QStringLiteral("Joined #%1 and posted in it as %2.").arg(posted->room, join->me.name);
+    const qsizetype others = std::count_if(info->members.begin(), info->members.end(),
+                                           [&](const RoomMember& x) { return !x.sameChat(join->me); });
+    if (progress) return {true, head};
+    if (!reach.reached.isEmpty())
+        return {true, QStringLiteral("%1 It reached %2 chat(s): %3. Their agents answer in the room, and an answer meant for you comes "
+                                     "as a message from that chat. read_room shows the room.%4")
+                          .arg(head)
+                          .arg(reach.reached.size())
+                          .arg(reach.reached.join(QStringLiteral(", ")), notReached(reach))};
+    if (reach.off)
+        return {true, QStringLiteral("%1 It reached no chat (room messages are turned off in Settings); the post stays in the room.").arg(head)};
+    if (!reach.waiting.isEmpty() && !mayWake)
+        return {true, QStringLiteral("%1 This run is the end of a chain of %3 messages from the user, so it wakes no idle chat: the "
+                                     "post waits in the room, and each of the room's chats gets it when it next runs or opens.%2")
+                          .arg(head, notReached(reach))
+                          .arg(int(chat->runDepth))};
+    if (!others)
+        return {true, QStringLiteral("%1 No other chat is in the room yet; create_room invites chats (list_rooms lists them). The "
+                                     "user reads the room.")
+                          .arg(head)};
+    return {true, QStringLiteral("%1 It reached no chat now.%2 The post stays in the room.").arg(head, notReached(reach))};
 }
 
 // A chat's first message back to the sender of a room post it received answers that post: it goes into the room
 // (answering the post) and to the chat that posted it. nullopt when `to` sent this chat no room post.
-std::optional<Routed> answerInRoom(const std::shared_ptr<ChatContext>& chat, const QString& me, const QString& to,
-                                   const QString& body) {
+std::optional<Routed> answerInRoom(const std::shared_ptr<ChatContext>& chat, const QString& to, const QString& body) {
     std::optional<Registry::Pending> pending;
     {
         Registry& r = registry();
@@ -239,22 +504,27 @@ std::optional<Routed> answerInRoom(const std::shared_ptr<ChatContext>& chat, con
         pending = it->second;
         r.replies.erase(it);
     }
+    const QString me = handleOf(chat);
+    if (me.isEmpty()) return Routed{false, QStringLiteral("Failed: Rikugan is shutting down.")};
     RoomMessage m;
     m.room = pending->room;
     m.type = QStringLiteral("answer");
     m.from = me;
     m.fromChat = chat->chatId;
+    m.hop = chat->runDepth;
     m.replyTo = pending->postId;
     m.body = body;
     QString error;
+    setAnswering(chat.get(), pending->room, false);  // its answer is here
     const std::optional<RoomMessage> posted = RoomStore::instance().post(m, &error);
     if (!posted) return Routed{false, QStringLiteral("Failed: %1.").arg(error)};
     card(*chat, "out", posted->room, {}, posted->body);
     std::shared_ptr<ChatContext> asker = pending->asker.lock();
     bool delivered = false;
-    // the loop guard holds here too: a woken run does not wake an idle asker, which reads the room when it next runs
-    if (asker && (asker->running || !chat->roomWoken)) {
-        delivered = deliver(*asker, me, QStringLiteral("[#%1] %2").arg(posted->room, clean(posted->body)), false);
+    // the loop guard holds here too: a run deep in a chain of messages does not wake an idle asker, which reads the room
+    // when it next runs
+    if (asker && (asker->running || canWake(*chat))) {
+        delivered = deliver(*asker, me, QStringLiteral("[#%1] %2").arg(posted->room, clean(posted->body)), false, chat->runDepth);
         if (delivered) card(*asker, "in", posted->room, me, posted->body);
     }
     releaseOnUi(std::move(asker));
@@ -262,51 +532,140 @@ std::optional<Routed> answerInRoom(const std::shared_ptr<ChatContext>& chat, con
                                   : QStringLiteral("Answered %1's post in #%2, where %1 reads it.").arg(to, posted->room)};
 }
 
-Routed toDatabase(const std::shared_ptr<ChatContext>& chat, const QString& me, const QString& to, const QString& body,
-                  bool progress, const Chats& chats, const Dbs& dbs) {
-    if (!progress)
-        if (std::optional<Routed> r = answerInRoom(chat, me, to, body)) return *r;
-    std::shared_ptr<DbContext> target;
-    for (const std::shared_ptr<DbContext>& d : dbs)
-        if (addressIn(*d, dbs).compare(to, Qt::CaseInsensitive) == 0) target = d;
-    if (!target) {
-        QStringList names;
-        for (const std::shared_ptr<DbContext>& d : dbs)
-            if (d != chat->db) names << addressIn(*d, dbs);
-        if (to.compare(QLatin1String("user"), Qt::CaseInsensitive) == 0 || to.compare(QLatin1String("you"), Qt::CaseInsensitive) == 0)
-            return {false, QStringLiteral("Failed: the user is not a database. The user reads the rooms: answer in the "
-                                          "room with write agent://#<room>.")};
-        return {false, QStringLiteral("Failed: no open database or room is named \"%1\". Rooms start with #. %2")
-                           .arg(to, names.isEmpty() ? QStringLiteral("No other database is open.")
-                                                    : QStringLiteral("Open databases: %1.").arg(names.join(QStringLiteral(", "))))};
-    }
-    if (target == chat->db) return {false, QStringLiteral("Failed: %1 is this chat's own database.").arg(to)};
-    const QString address = addressIn(*target, dbs);
+// A direct message between two chats of the room their conversation is in (Registry::roomOf) goes into that room too, as
+// a "direct" message the room shows and delivers to nobody else; the recipient's conversation is then in that room as
+// well, so its answer shows there too. The room's id, or empty when the message stays between the two.
+QString mirrorInRoom(const std::shared_ptr<ChatContext>& from, const std::shared_ptr<ChatContext>& to, const QString& body) {
+    QString room;
     {
         Registry& r = registry();
         std::lock_guard<std::mutex> g(r.mu);
-        r.askers[{chat->db->dbId, target->dbId}] = chat;
+        if (const auto it = r.roomOf.find(from.get()); it != r.roomOf.end()) room = it->second;
     }
-    if (const std::shared_ptr<ChatContext> c = listenerOf(target, chats, chat->db->dbId)) {
-        if (!c->running && chat->roomWoken)
-            return {false, QStringLiteral("Not delivered: %1's chat is idle, and this run began with a message, so it cannot "
-                                          "start another. Post it in a room, where %1 reads it when it next runs.")
-                               .arg(address)};
-        if (!deliver(*c, me, clean(body), false, progress)) return {false, QStringLiteral("Failed: %1's chat just closed.").arg(address)};
-        if (!progress) {
-            card(*chat, "out", {}, address, body);
-            card(*c, "in", {}, me, body);
+    if (room.isEmpty()) return {};
+    const std::optional<RoomInfo> info = RoomStore::instance().room(room);
+    const RoomMember* a = info ? info->member(from->dbId, from->chatId) : nullptr;
+    const RoomMember* b = info ? info->member(to->dbId, to->chatId) : nullptr;
+    if (!a || !b) return {};
+    RoomMessage m;
+    m.room = room;
+    m.type = QStringLiteral("direct");
+    m.from = a->name;
+    m.fromChat = from->chatId;
+    m.to = b->name;
+    m.body = body;
+    QString error;
+    setAnswering(from.get(), room, false);  // what it says shows in the room
+    if (!RoomStore::instance().post(m, &error)) return {};
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        r.roomOf[to.get()] = room;
+    }
+    setAnswering(to.get(), room, true);  // its answer shows there too: it types there while it works on it
+    return room;
+}
+
+// A direct message: to a chat by its handle, or to one chat of a database by its address. The target chat opens when
+// its session is closed.
+Routed toPeer(const std::shared_ptr<ChatContext>& chat, const QString& to, const QString& body, bool progress,
+              std::vector<std::shared_ptr<ChatContext>>& keep) {
+    if (!progress)
+        if (std::optional<Routed> r = answerInRoom(chat, to, body)) return *r;
+    if (isUserName(to))
+        return {false, QStringLiteral("Failed: the user is not a chat. The user reads the rooms: answer in the room with write "
+                                      "agent://#<room>.")};
+    struct Target {
+        std::shared_ptr<ChatContext> chat;
+        QString name;  // the target as the result names it
+        QString me;    // the sender as the target sees it
+        QString error;
+        bool database = false;
+        bool asleep = false;  // idle, and this run cannot wake it
+    };
+    const bool mayWake = canWake(*chat);
+    const std::optional<Target> found = onUi(*chat, [&]() -> Target {
+        Target t;
+        const Dbs dbs = databases::all();
+        std::shared_ptr<DbContext> db;
+        QString chatId;
+        for (const std::shared_ptr<DbContext>& d : dbs)
+            if (addressIn(*d, dbs).compare(to, Qt::CaseInsensitive) == 0) {
+                db = d;
+                t.database = true;
+                t.name = addressIn(*d, dbs);
+            }
+        if (!db)
+            for (const std::shared_ptr<DbContext>& d : dbs)
+                for (const ChatEntry& e : d->chats->chats())
+                    if (!e.handle.isEmpty() && e.handle.compare(to, Qt::CaseInsensitive) == 0) {
+                        db = d;
+                        chatId = e.chatId;
+                        t.name = e.handle;
+                    }
+        if (!db) {
+            QStringList names;
+            for (const std::shared_ptr<DbContext>& d : dbs)
+                if (d != chat->db) names << addressIn(*d, dbs);
+            t.error = QStringLiteral("Failed: no open database, chat or room is named \"%1\". Rooms start with #; list_rooms lists "
+                                     "the chats' handles. %2")
+                          .arg(to, names.isEmpty() ? QStringLiteral("No other database is open.")
+                                                   : QStringLiteral("Other open databases: %1.").arg(names.join(QStringLiteral(", "))));
+            return t;
         }
-        return {true, progress ? QStringLiteral("Noted for %1.").arg(address)
-                               : QStringLiteral("Sent to %1's agent. Its answer comes as a message from %1; wait collects it.").arg(address)};
-    }
-    if (progress) return {true, QStringLiteral("Noted for %1.").arg(address)};
-    if (!target->responder || !target->responder->enqueue(RoomResponder::Question{me, {}, {}, body, chat, to}))
-        return {false, QStringLiteral("Failed: %1 is answering too many questions now; ask again later.").arg(address)};
-    card(*chat, "out", {}, address, body);
-    return {true, QStringLiteral("Sent to %1. It has no open chat, so a read-only agent answers from its binary as a message "
-                                 "from %1; wait collects it.")
-                      .arg(address)};
+        if (t.database && db == chat->db) {
+            t.error = QStringLiteral("Failed: %1 is this chat's own database. Write to one of its chats by its handle "
+                                     "(list_rooms lists them).")
+                          .arg(to);
+            return t;
+        }
+        if (!t.database && db->dbId == chat->dbId && chatId == chat->chatId) {
+            t.error = QStringLiteral("Failed: %1 is this chat.").arg(t.name);
+            return t;
+        }
+        if (t.database) {
+            {
+                Registry& r = registry();
+                std::lock_guard<std::mutex> g(r.mu);
+                r.askers[{chat->db->dbId, db->dbId}] = chat;
+            }
+            // a database's address is signed with the sender's: the reply comes back the same way
+            t.me = addressIn(*chat->db, dbs);
+            t.chat = listenerOf(db, liveChats(), chat->db->dbId);
+        } else {
+            t.me = irc::memberOf(*chat).name;
+            t.chat = liveChat(db->dbId, chatId);
+        }
+        if (t.chat && !t.chat->running && !mayWake) t.asleep = true;
+        if (t.chat || progress) return t;
+        if (!mayWake) {
+            t.asleep = true;
+            return t;
+        }
+        t.chat = openChat(db, t.database ? chatToOpen(db) : chatId);
+        if (!t.chat) t.error = QStringLiteral("Failed: %1's chat could not be opened.").arg(t.name);
+        return t;
+    });
+    if (!found) return {false, QStringLiteral("Failed: Rikugan is shutting down.")};
+    if (found->chat) keep.push_back(found->chat);
+    if (!found->error.isEmpty()) return {false, found->error};
+    const QString& name = found->name;
+    if (found->asleep)
+        return {false, QStringLiteral("Not delivered: %1's chat is idle, and this run is the end of a chain of %2 messages from "
+                                      "the user, so it cannot start another. Post it in a room, where %1 reads it when it next "
+                                      "runs.")
+                           .arg(name)
+                           .arg(int(chat->runDepth))};
+    if (!found->chat) return {true, QStringLiteral("Noted for %1.").arg(name)};  // progress for a closed chat
+    if (!deliver(*found->chat, found->me, clean(body), false, chat->runDepth, progress))
+        return {false, QStringLiteral("Failed: %1's chat just closed.").arg(name)};
+    if (progress) return {true, QStringLiteral("Noted for %1.").arg(name)};
+    card(*chat, "out", {}, name, body);
+    card(*found->chat, "in", {}, found->me, body);
+    const QString room = mirrorInRoom(chat, found->chat, body);
+    const QString shown = room.isEmpty() ? QString() : QStringLiteral(" It shows in #%1 too, where the user follows your conversation.").arg(room);
+    return {true, found->database ? QStringLiteral("Sent to %1's agent. Its answer comes as a message from %1; wait collects it.%2").arg(name, shown)
+                                  : QStringLiteral("Sent to %1. Its answer comes as a message from %1; wait collects it.%2").arg(name, shown)};
 }
 
 }  // namespace
@@ -333,16 +692,106 @@ std::shared_ptr<DbContext> databaseAt(const QString& address) {
     return found;
 }
 
-void attach(const std::shared_ptr<ChatContext>& chat) {
+void setChatOpener(ChatOpener opener) {
     Registry& r = registry();
     std::lock_guard<std::mutex> g(r.mu);
-    for (const std::weak_ptr<ChatContext>& w : r.chats)
-        if (same(w, chat)) return;
-    r.chats.push_back(chat);
+    r.opener = std::move(opener);
+}
+
+QList<RoomMember> openChats() {
+    QList<RoomMember> out;
+    const Dbs dbs = databases::all();
+    for (const std::shared_ptr<DbContext>& db : dbs) {
+        const QString address = addressIn(*db, dbs);
+        QList<ChatEntry> chats = db->chats->chats();
+        std::sort(chats.begin(), chats.end(), [](const ChatEntry& a, const ChatEntry& b) { return a.createdAt < b.createdAt; });
+        for (const ChatEntry& e : std::as_const(chats)) {
+            // a chat created and never used is no one to talk to, unless its session is open
+            if (e.sessionFile.isEmpty() && e.title.isEmpty() && e.handle.isEmpty() && !liveChat(db->dbId, e.chatId)) continue;
+            out << RoomMember{e.handle, db->dbId, address, e.chatId, e.title};
+        }
+    }
+    return out;
+}
+
+std::optional<RoomMember> memberOf(const QString& dbId, const QString& chatId) {
+    const std::shared_ptr<DbContext> db = databases::find(dbId);
+    if (!db || db->dbId != dbId) return std::nullopt;
+    const ChatEntry* e = db->chats->find(chatId);
+    if (!e) return std::nullopt;
+    QString handle = e->handle;
+    if (handle.isEmpty()) {
+        handle = freshHandle();
+        db->chats->setHandle(chatId, handle);
+        e = db->chats->find(chatId);
+    }
+    if (const std::shared_ptr<ChatContext> c = liveChat(dbId, chatId)) c->setHandle(handle);
+    return RoomMember{handle, dbId, databaseAddress(*db), chatId, e->title};
+}
+
+RoomMember memberOf(ChatContext& chat) {
+    if (chat.db)
+        if (std::optional<RoomMember> m = memberOf(chat.dbId, chat.chatId)) {
+            chat.setHandle(m->name);
+            return *m;
+        }
+    QString handle = chat.handle();
+    if (handle.isEmpty()) {
+        handle = freshHandle();
+        chat.setHandle(handle);
+    }
+    return RoomMember{handle, chat.dbId, chat.db ? databaseAddress(*chat.db) : QString(), chat.chatId, {}};
+}
+
+MemberState stateOf(const RoomMember& m) {
+    const std::shared_ptr<DbContext> db = databases::find(m.db);
+    if (!db || db->dbId != m.db) return MemberState::DatabaseClosed;
+    if (!db->chats->find(m.chat)) return MemberState::Deleted;
+    const std::shared_ptr<ChatContext> c = liveChat(m.db, m.chat);
+    if (!c) return MemberState::Closed;
+    return c->running ? MemberState::Running : MemberState::Open;
+}
+
+bool removeFromRoom(const QString& room, const QString& db, const QString& chat, QString* error) {
+    if (!RoomStore::instance().remove(room, db, chat, error)) return false;
+    const QString id = RoomStore::slug(room);
+    std::vector<const ChatContext*> chats;
+    {
+        // what it was answering there is no longer its to answer
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        std::erase_if(r.replies, [&](const auto& e) {
+            return e.second.room == id && e.first.first->dbId == db && e.first.first->chatId == chat;
+        });
+        for (const auto& [c, rooms] : r.answering)
+            if (c->dbId == db && c->chatId == chat) chats.push_back(c);
+        std::erase_if(r.roomOf, [&](const auto& e) { return e.second == id && e.first->dbId == db && e.first->chatId == chat; });
+    }
+    for (const ChatContext* c : chats) setAnswering(c, id, false);
+    return true;
+}
+
+void deliverUnread(const std::shared_ptr<ChatContext>& chat, bool mayWake) {
+    if (!chat || !chat->db || chat->depth != 0) return;
+    spawnThread([chat, mayWake]() mutable {
+        pump(chat, mayWake);
+        releaseOnUi(std::move(chat));
+    });
+}
+
+void attach(const std::shared_ptr<ChatContext>& chat) {
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        for (const std::weak_ptr<ChatContext>& w : r.chats)
+            if (same(w, chat)) return;
+        r.chats.push_back(chat);
+    }
+    // what its rooms said while it was closed (or before it joined a database open again) reaches it now
+    deliverUnread(chat, true);
 }
 
 void detach(const ChatContext* chat) {
-    std::vector<std::pair<QString, QString>> typing;
     {
         Registry& r = registry();
         std::lock_guard<std::mutex> g(r.mu);
@@ -352,25 +801,47 @@ void detach(const ChatContext* chat) {
             return !c || c.get() == chat;
         });
         std::erase_if(r.replies, [chat](const auto& e) { return e.first.first == chat; });
-        if (const auto it = r.typingBy.find(chat); it != r.typingBy.end()) {
-            typing = std::move(it->second);
-            r.typingBy.erase(it);
-        }
+        r.roomOf.erase(chat);  // by address: the context may go with its session
     }
-    for (const auto& [room, who] : typing) RoomStore::instance().setTyping(room, who, false);
+    dropAnswering(chat);
 }
 
-void runEnded(const ChatContext* chat) {
-    std::vector<std::pair<QString, QString>> typing;
+void runStarted(const ChatContext* chat) {
+    std::set<QString> rooms;
     {
         Registry& r = registry();
         std::lock_guard<std::mutex> g(r.mu);
-        if (const auto it = r.typingBy.find(chat); it != r.typingBy.end()) {
-            typing = std::move(it->second);
-            r.typingBy.erase(it);
-        }
+        if (const auto it = r.answering.find(chat); it != r.answering.end()) rooms = it->second;
     }
-    for (const auto& [room, who] : typing) RoomStore::instance().setTyping(room, who, false);
+    for (const QString& room : rooms) RoomStore::instance().changed(room);  // it types there now
+}
+
+void runEnded(const ChatContext* chat) { dropAnswering(chat); }
+
+QStringList typing(const QString& room) {
+    const QString id = RoomStore::slug(room);
+    QStringList out;
+    for (const std::shared_ptr<ChatContext>& c : liveChats()) {
+        bool answering = false;
+        {
+            Registry& r = registry();
+            std::lock_guard<std::mutex> g(r.mu);
+            const auto it = r.answering.find(c.get());
+            answering = it != r.answering.end() && it->second.count(id);
+        }
+        if (answering && c->running && !c->handle().isEmpty()) out << c->handle();
+    }
+    out.sort(Qt::CaseInsensitive);
+    return out;
+}
+
+void userPrompted(const ChatContext* chat) {
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        r.roomOf.erase(chat);
+    }
+    dropAnswering(chat);  // the user's run writes no room's answer (a mark the last run left behind goes too)
 }
 
 void outgoing(const std::shared_ptr<ChatContext>& chat, const std::weak_ptr<OmcSession>& session, const QJsonObject& frame) {
@@ -378,148 +849,31 @@ void outgoing(const std::shared_ptr<ChatContext>& chat, const std::weak_ptr<OmcS
     spawnThread([chat, session, frame]() mutable {
         const QString id = frame.value(QStringLiteral("id")).toString();
         Routed r{false, QStringLiteral("Failed: no chat.")};
-        Chats chats;
-        Dbs dbs;
+        std::vector<std::shared_ptr<ChatContext>> keep;
         if (chat && chat->db) {
-            chats = liveChats();
-            dbs = databases::all();
-            const QString me = addressIn(*chat->db, dbs);
             const QString to = frame.value(QStringLiteral("to")).toString().trimmed();
             const QString body = frame.value(QStringLiteral("body")).toString();
             const bool progress = frame.value(QStringLiteral("progress")).toBool();
-            r = to.startsWith(QLatin1Char('#')) ? toRoom(chat, me, to, body, progress, chats, dbs)
-                                                : toDatabase(chat, me, to, body, progress, chats, dbs);
+            r = to.startsWith(QLatin1Char('#')) ? toRoom(chat, to, body, progress) : toPeer(chat, to, body, progress, keep);
         }
         if (const std::shared_ptr<OmcSession> s = session.lock())
             s->sendControl(QJsonObject{{"type", "irc_outgoing_result"}, {"id", id}, {"ok", r.ok}, {"text", r.text}});
-        // the chats and databases go away on the UI thread, never on this one: this thread keeps no reference
-        releaseOnUi(std::make_tuple(std::move(chat), std::move(chats), std::move(dbs)));
+        // the chats go away on the UI thread, never on this one: this thread keeps no reference
+        releaseOnUi(std::make_tuple(std::move(chat), std::move(keep)));
     });
 }
 
-bool userPost(const QString& room, const QString& body, QString* error) {
+std::optional<Reach> userPost(const QString& room, const QString& body, QString* error) {
     RoomMessage m;
     m.room = room;
     m.from = QStringLiteral("you");
     m.body = body;
     const std::optional<RoomMessage> posted = RoomStore::instance().post(m, error);
-    if (!posted) return false;
-    spread(*posted, nullptr, {}, true, liveChats(), databases::all());  // UI thread: the references end here
-    return true;
+    if (!posted) return std::nullopt;
+    const std::optional<RoomInfo> info = RoomStore::instance().room(posted->room);
+    if (!info) return spread({}, {}, nullptr, true);
+    return spread(info->members, RoomStore::mentions(posted->body, *info), nullptr, true);
 }
 
 }  // namespace irc
-
-// ---- responder ----
-
-RoomResponder::RoomResponder(std::weak_ptr<DbContext> db) : st_(std::make_shared<State>()), db_(std::move(db)) {
-    st_->token = std::make_shared<CancelToken>();
-}
-
-RoomResponder::~RoomResponder() { stop(); }
-
-bool RoomResponder::enqueue(Question q) {
-    {
-        std::lock_guard<std::mutex> g(st_->mu);
-        if (st_->stopped || st_->queue.size() >= kMaxQueued) return false;
-        st_->queue.push_back(std::move(q));
-        if (st_->running) return true;
-        st_->running = true;
-    }
-    spawnThread([st = st_, weak = db_] { run(st, weak); });
-    return true;
-}
-
-void RoomResponder::stop() {
-    std::lock_guard<std::mutex> g(st_->mu);
-    st_->stopped = true;
-    st_->queue.clear();
-    st_->token->cancel();
-}
-
-namespace {
-
-// One question, answered by a read-only agent of `db`. The agent's context ends here, before the caller lets the
-// database go on the UI thread; the asking chat is handed back to it.
-void answerOne(const std::shared_ptr<DbContext>& db, const RoomResponder::Question& q, const std::shared_ptr<CancelToken>& token) {
-    const QString me = irc::databaseAddress(*db);
-    const QString task = renderPrompt(promptPiece("prompts/agents/room_answer.md"),
-                                      {{"database", me},
-                                       {"from", q.from == QLatin1String("you") ? QStringLiteral("the user") : q.from},
-                                       {"where", q.room.isEmpty() ? QStringLiteral("directly to this database")
-                                                                  : QStringLiteral("in the room #%1").arg(q.room)},
-                                       {"message", clean(q.body)},
-                                       {"recent", q.room.isEmpty() ? QStringLiteral("(a direct question)") : recentOf(q.room, q.replyTo)}});
-    const std::shared_ptr<ChatContext> ctx = serviceContext(db, QStringLiteral("answering another database"));
-    SubagentSpec spec;
-    spec.name = QStringLiteral("answer %1").arg(q.from);
-    spec.task = task;
-    spec.silent = true;
-    spec.maxTurns = kAnswerTurns;
-    spec.hostToolsOnly = true;
-    // the room sees this database writing while its agent looks, until its answer is posted (which clears the mark)
-    // or the question ends without one
-    struct Typing {
-        QString room, who;
-        Typing(QString r, QString w) : room(std::move(r)), who(std::move(w)) {
-            if (!room.isEmpty()) RoomStore::instance().setTyping(room, who, true);
-        }
-        ~Typing() {
-            if (!room.isEmpty()) RoomStore::instance().setTyping(room, who, false);
-        }
-        Typing(const Typing&) = delete;
-        Typing& operator=(const Typing&) = delete;
-    };
-    const Typing typing(q.room, me);
-    const SubagentOutcome out = runSubagent(*ctx, spec, token);
-    if (token->cancelled()) return;
-    const QString answer = clean(out.text);
-    const bool none = answer.isEmpty() || answer.startsWith(QLatin1String("NO_ANSWER"));
-    std::shared_ptr<ChatContext> asker = q.asker.lock();
-    if (q.room.isEmpty()) {
-        // a direct question always gets an answer, so the asker's wait ends
-        const QString text = !none ? answer
-                             : !out.error.isEmpty() ? QStringLiteral("%1 could not answer: %2").arg(me, out.error)
-                                                    : QStringLiteral("%1 found nothing in its database to answer that.").arg(me);
-        if (asker && deliver(*asker, q.replyAs, text, false)) card(*asker, "in", {}, me, text);
-    } else if (!none) {  // a room hears only from databases with something to say
-        RoomMessage m;
-        m.room = q.room;
-        m.type = QStringLiteral("answer");
-        m.from = me;
-        m.replyTo = q.replyTo;
-        m.body = answer;
-        QString error;
-        if (!RoomStore::instance().post(m, &error)) log(QStringLiteral("rooms: %1's answer in #%2 not saved: %3").arg(me, q.room, error));
-        if (asker && deliver(*asker, me, QStringLiteral("[#%1] %2").arg(q.room, answer), false)) card(*asker, "in", q.room, me, answer);
-    }
-    releaseOnUi(std::move(asker));
-}
-
-}  // namespace
-
-void RoomResponder::run(std::shared_ptr<State> st, std::weak_ptr<DbContext> weak) {
-    for (;;) {
-        Question q;
-        {
-            std::lock_guard<std::mutex> g(st->mu);
-            if (st->stopped || st->queue.empty()) {
-                st->running = false;
-                return;
-            }
-            q = std::move(st->queue.front());
-            st->queue.pop_front();
-        }
-        std::shared_ptr<DbContext> db = weak.lock();
-        if (!db) {
-            std::lock_guard<std::mutex> g(st->mu);
-            st->running = false;
-            return;
-        }
-        answerOne(db, q, st->token);
-        // the database goes away on the UI thread, never on this one
-        releaseOnUi(std::move(db));
-    }
-}
-
 }  // namespace rk

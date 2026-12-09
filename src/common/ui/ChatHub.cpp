@@ -2,16 +2,28 @@
 
 #include <QPointer>
 
+#include "common/agent/ChatContext.h"
 #include "common/agent/ChatSession.h"
 #include "common/agent/CommandRouter.h"
 #include "common/agent/Databases.h"
 #include "common/agent/DbContext.h"
+#include "common/agent/IrcBridge.h"
 #include "common/ui/transcript/TranscriptModel.h"
 #include "common/util/ModuleLifetime.h"
 
 namespace rk::ui {
 
-ChatHub::ChatHub(QObject* parent) : QObject(parent) {}
+ChatHub::ChatHub(QObject* parent) : QObject(parent) {
+    // a room message for a chat whose session is closed: the chat opens here (resuming its session) and takes it
+    irc::setChatOpener([hub = QPointer<ChatHub>(this)](const std::shared_ptr<DbContext>& db,
+                                                       const QString& chatId) -> std::shared_ptr<ChatContext> {
+        const ChatEntry* e = db->chats->find(chatId);
+        if (!hub || !e) return nullptr;
+        ChatSession* s = hub->add(db, *e).session;  // the hub's own when it has the chat
+        s->ensureOpen();
+        return s->isOpen() ? s->context() : nullptr;
+    });
+}
 
 ChatHub& ChatHub::instance() {
     // owned by the module anchor: unload deletes it with the anchor, after closeAll
@@ -23,6 +35,7 @@ ChatHub& ChatHub::instance() {
 QHash<QString, LiveChat>& ChatHub::chats(const QString& dbId) { return chats_[dbId]; }
 
 LiveChat& ChatHub::add(const std::shared_ptr<DbContext>& db, const ChatEntry& entry) {
+    if (auto it = chats_[db->dbId].find(entry.chatId); it != chats_[db->dbId].end()) return it.value();
     auto* s = new ChatSession(db, entry, this);
     auto* m = new TranscriptModel(this);
     m->bind(s);
@@ -39,9 +52,11 @@ LiveChat& ChatHub::add(const std::shared_ptr<DbContext>& db, const ChatEntry& en
         Q_EMIT stateChanged(chatId);
     });
     connect(s, &ChatSession::busyChanged, this, &ChatHub::chatsChanged);
+    connect(s, &ChatSession::openChanged, this, &ChatHub::chatsChanged);
     connect(s, &ChatSession::entryChanged, this, &ChatHub::chatsChanged);
     LiveChat& c = chats_[dbId][chatId];
     c = LiveChat{s, m, {}};
+    Q_EMIT chatAdded(dbId, chatId);
     Q_EMIT chatsChanged();
     return c;
 }

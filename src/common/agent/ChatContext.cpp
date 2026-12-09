@@ -29,6 +29,16 @@ bool ChatContext::toolShown(const QString& name) const {
     return shown_.contains(name);
 }
 
+void ChatContext::setHandle(const QString& handle) {
+    std::lock_guard<std::mutex> g(mu_);
+    handle_ = handle;
+}
+
+QString ChatContext::handle() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return handle_;
+}
+
 
 void ChatContext::setFrameHook(std::function<void(std::string_view)> fn) {
     std::lock_guard<std::mutex> g(mu_);

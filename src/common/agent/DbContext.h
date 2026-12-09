@@ -8,7 +8,6 @@
 #include "common/agent/ArtifactStore.h"
 #include "common/agent/ChatIndex.h"
 #include "common/agent/FindingVerifier.h"
-#include "common/agent/IrcBridge.h"
 #include "common/agent/Notebook.h"
 #include "common/host/Host.h"
 #include "common/tools/ResultCache.h"
@@ -27,8 +26,6 @@ struct DbContext {
     std::unique_ptr<FindingVerifier> verifier;
     // what the agent saved for the user (reports, rules, scripts, payloads): <sessions>/<db id>/artifacts
     std::unique_ptr<ArtifactStore> artifactStore;
-    // answers other databases' questions and room posts (IrcBridge.h)
-    std::unique_ptr<RoomResponder> responder;
     // The host's MCP tools replace Rikugan's analysis tools in this database's chats (HostMcp). Set on the UI
     // thread, read by tool visibility.
     std::atomic<bool> hostMcp{false};
@@ -38,7 +35,7 @@ struct DbContext {
     // Saves where the database lives (RecentSessions), for reopening its chats. UI thread: at create and after
     // the host saves the database somewhere new.
     void recordLocation() const;
-    // The host is closing the database: background agents (the verifier, the room responder) stop now. UI thread.
+    // The host is closing the database: background agents (the verifier) stop now. UI thread.
     void stopBackgroundWork();
 
     QString memoryPath() const;    // <dir of the database>/RIKUGAN.md
