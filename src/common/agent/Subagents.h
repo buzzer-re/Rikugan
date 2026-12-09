@@ -106,7 +106,6 @@ struct SubagentSpec {
     QStringList perks;
     int maxTurns = 20;
     QString systemAddendum;    // prepended to the task (SubagentRunner.run_task system_addendum)
-    QStringList extraTools;    // chat tools shown to the child (exploration_report)
     bool noTools = false;      // report_writer: no tools at all
     QString category = QStringLiteral("general");
     bool silent = false;       // only approvals and questions reach the parent chat

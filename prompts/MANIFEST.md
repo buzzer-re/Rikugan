@@ -106,7 +106,8 @@ directory (`<scratch>/.omc/skills/<slug>/`), where omc finds it, and never into 
 
 - `modes/exploration/explore.md` — exploration instructions. No placeholders. Never part of the system prompt: in-chat exploration puts it before the user request in the explore phase's first message; the isolated explore subagent gets it as its system addendum, and the parent then puts it at the start of its plan-synthesis message.
   - The plugin drives the phases. Explore ends when the model replies without tool calls, or when the turn limit is hit.
-  - Moving on to plan needs at least one `function_purpose` finding with an address, and at least one hypothesis with `relevance="high"`.
+  - Findings are recorded with `record_finding`, the same notebook tool chats use; during a mode each one also feeds the knowledge summary, its relevance there following its confidence (0.8 or more: high, under 0.5: low). Moving on to plan needs at least one `function_purpose` finding with an address, and at least one hypothesis with confidence ≥ 0.8.
+  - `/modify` offers `record_patch` from its plan phase on: each applied patch's address, original and new bytes, for the save card and Discard's rollback.
 - `modes/exploration/prior_context.md` — first user message of an isolated explore subagent.
   - `{{conversation_digest}}` = the last 6 user/assistant messages, each `User: <text>` or `Rikugan: <text>` cut to 600 chars, joined with a blank line. Omit the message entirely when there are none.
 - `modes/exploration/subagent_summary.md` — user message injected into the parent after explore ran as a subagent.

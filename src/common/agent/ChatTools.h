@@ -1,6 +1,6 @@
 #pragma once
 // Rikugan's own host tools, registered on every database next to the analysis tools:
-//   ask_user, save_memory, spawn_subagent, exploration_report, research_note.
+//   ask_user, save_memory, spawn_subagent, the findings notebook and artifacts, record_patch, research_note.
 #include <QJsonArray>
 #include <QString>
 

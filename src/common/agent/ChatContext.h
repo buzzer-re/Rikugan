@@ -90,7 +90,7 @@ struct ChatContext {
     QString phase() const;
     bool phaseReadOnly() const;
 
-    // Chat tools shown only in some states (exploration_report, research_note).
+    // Chat tools shown only in some states (record_patch, research_note).
     void setToolShown(const QString& name, bool shown);
     bool toolShown(const QString& name) const;
 

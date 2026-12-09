@@ -7,7 +7,7 @@ Task: Modify the binary's behavior based on the user's natural language descript
 
 ## Phase 1: Exploration Strategy
 
-Your goal is to build enough understanding of the binary to know WHERE and HOW to make the requested change. Use `exploration_report` to log every significant finding.
+Your goal is to build enough understanding of the binary to know WHERE and HOW to make the requested change. Use `record_finding` to record every significant finding.
 
 ### Step 1: Orientation (1-2 turns)
 - `get_binary_info` — architecture, format, size
@@ -21,14 +21,14 @@ Your goal is to build enough understanding of the binary to know WHERE and HOW t
 - From import hits, use `xrefs_to` to find call sites
 - `search_functions` for names containing relevant keywords
 - Build a shortlist of candidate functions
-- **Log each candidate** with `exploration_report(category="function_purpose")`
+- **Record each candidate** with `record_finding(category="function_purpose", address=..., summary="...")`
 
 ### Step 3: Deep Dive (3-10 turns)
 - `decompile_function` on the most promising candidates
 - Trace data flow: where does the target value come from? Where is it used?
 - Identify exact instructions and constants that control the behavior
 - Use `get_il` for detailed intermediate representation when needed
-- **Form concrete hypotheses** and log with `exploration_report(category="hypothesis")`
+- **Form concrete hypotheses** and record them with `record_finding(category="hypothesis", summary="...", confidence=0.8)` once you are sure
   - Example: "Changing the constant 3 at 0x401248 to 6 would double the snake's initial length"
   - Example: "Multiplying the score increment at 0x4015C2 by 2 would double points"
 
@@ -65,7 +65,7 @@ the start of Phase 3, then follow its workflow for each planned change.
 
 After each patch, you MUST call:
 ```
-exploration_report(category="patch_result", address=..., summary="...", original_hex="...", new_hex="...")
+record_patch(address=..., original_hex="...", new_hex="...", description="...", verified=true)
 ```
 
 This is required for the Phase 4 save gate to know what was applied.

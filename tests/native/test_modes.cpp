@@ -74,7 +74,7 @@ class ModesTest : public QObject {
         QVERIFY(o.ctx->phase().isEmpty());
         QVERIFY(!o.ctx->phaseReadOnly());
         QVERIFY(!o.ctx->mode);
-        QVERIFY(!o.ctx->toolShown(QStringLiteral("exploration_report")));
+        QVERIFY(!o.ctx->toolShown(QStringLiteral("record_patch")));
         QVERIFY(!o.ctx->toolShown(QStringLiteral("research_note")));
         const QList<QJsonObject> phases = o.ofType(QStringLiteral("rikugan_mode_phase"));
         QVERIFY(!phases.isEmpty());
@@ -147,10 +147,11 @@ private Q_SLOTS:
                  QStringLiteral("Cancelled."));
     }
 
+    // /explore records through the notebook's own tool: a finding card, and the mode's summary ([high]: confidence 0.9)
     void exploreRecordsFindings() {
         const Outcome o = drive(rk::Mode::Explore,
-                                QStringLiteral(R"(calls:[["exploration_report",{"category":"function_purpose","address":4198400,)"
-                                               R"("function_name":"main_loop","summary":"main loop","relevance":"high"}]])"),
+                                QStringLiteral(R"(calls:[["record_finding",{"category":"function_purpose","address":4198400,)"
+                                               R"("function_name":"main_loop","summary":"main loop","confidence":0.9}]])"),
                                 {});
         QVERIFY2(o.finished, qPrintable(o.openError));
         QVERIFY(o.decisions.isEmpty());
@@ -175,9 +176,9 @@ private Q_SLOTS:
     void modifyExploresPlansExecutesSaves() {
         const Outcome o = drive(
             rk::Mode::Modify,
-            QStringLiteral(R"(calls:[["exploration_report",{"category":"function_purpose","address":4198400,)"
-                           R"("function_name":"check_key","summary":"pl\u0061n:1. nop the check","relevance":"high"}],)"
-                           R"(["exploration_report",{"category":"hypothesis","summary":"the jz decides","relevance":"high"}]])"),
+            QStringLiteral(R"(calls:[["record_finding",{"category":"function_purpose","address":4198400,)"
+                           R"("function_name":"check_key","summary":"pl\u0061n:1. nop the check","confidence":0.9}],)"
+                           R"(["record_finding",{"category":"hypothesis","summary":"the jz decides","confidence":0.9}]])"),
             {QStringLiteral("approve"), QStringLiteral("save")});
         QVERIFY2(o.finished, qPrintable(o.openError));
         QCOMPARE(o.decisions.size(), 2);
@@ -202,7 +203,7 @@ private Q_SLOTS:
                  QStringLiteral("0 patch(es) saved."));
     }
 
-    // Stop at /modify's plan card (exploration_report is offered then), then "continue": the model's call is answered
+    // Stop at /modify's plan card (record_patch is offered then), then "continue": the model's call is answered
     // harmlessly, nothing is recorded, and the tool goes away once that prompt ends
     void cancelledModeToolsAnswerHarmlessly() {
         QList<QJsonObject> frames;
@@ -215,19 +216,19 @@ private Q_SLOTS:
         QObject::connect(c, &rk::ChatSession::promptFinished, [&finished](const QString&, const QString&, const QString&) { finished = true; });
         rk::ModeDriver::start(
             *c, rk::Mode::Modify,
-            QStringLiteral(R"(calls:[["exploration_report",{"category":"function_purpose","address":4198400,)"
-                           R"("function_name":"check_key","summary":"pl\u0061n:1. nop the check","relevance":"high"}],)"
-                           R"(["exploration_report",{"category":"hypothesis","summary":"the jz decides","relevance":"high"}]])"));
+            QStringLiteral(R"(calls:[["record_finding",{"category":"function_purpose","address":4198400,)"
+                           R"("function_name":"check_key","summary":"pl\u0061n:1. nop the check","confidence":0.9}],)"
+                           R"(["record_finding",{"category":"hypothesis","summary":"the jz decides","confidence":0.9}]])"));
         QVERIFY(c->busy());
         QVERIFY(rktest::waitFor([c] { return !c->busy(); }, 60000));
         const QString notice =
             QStringLiteral("The /modify run was cancelled; nothing recorded. Ask the user to run /modify again to continue.");
-        QVERIFY(ctx->toolShown(QStringLiteral("exploration_report")));
+        QVERIFY(ctx->toolShown(QStringLiteral("record_patch")));
         QVERIFY(ctx->mode);
         QCOMPARE(ctx->mode->cancelledNotice, notice);
 
         frames.clear();
-        c->sendPrompt(QStringLiteral(R"(continue calls:[["exploration_report",{"category":"general","summary":"after the cancel"}]])"));
+        c->sendPrompt(QStringLiteral(R"(continue calls:[["record_patch",{"address":4198400,"original_hex":"74 05","new_hex":"eb 05","description":"after the cancel"}]])"));
         QVERIFY(rktest::waitFor([&finished] { return finished; }, 60000));
         int ends = 0;
         for (const QJsonObject& f : frames) {
@@ -241,7 +242,7 @@ private Q_SLOTS:
             QVERIFY2(text.contains(notice), qPrintable(text));
         }
         QCOMPARE(ends, 1);
-        QVERIFY(rktest::waitFor([&ctx] { return !ctx->toolShown(QStringLiteral("exploration_report")) && !ctx->mode; }, 10000));
+        QVERIFY(rktest::waitFor([&ctx] { return !ctx->toolShown(QStringLiteral("record_patch")) && !ctx->mode; }, 10000));
     }
 };
 RK_TEST(ModesTest)

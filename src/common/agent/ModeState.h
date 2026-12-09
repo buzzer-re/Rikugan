@@ -1,6 +1,6 @@
 #pragma once
 // What /explore, /modify and /research collect while they run. Shared by the chat context and the mode driver;
-// filled by exploration_report and research_note from tool workers.
+// filled by record_finding, record_patch and research_note from tool workers.
 #include <cstdint>
 #include <mutex>
 #include <optional>

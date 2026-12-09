@@ -150,11 +150,11 @@ QString planningGap(const ModeState& kb) {
     QStringList gaps;
     if (kb.functions().isEmpty()) gaps << QStringLiteral("0 relevant functions (need ≥1)");
     if (kb.hypotheses().isEmpty()) gaps << QStringLiteral("0 hypotheses (need ≥1)");
-    else if (!hasHighHypothesis(kb)) gaps << QStringLiteral("0 high-relevance hypotheses (need ≥1 with relevance='high')");
+    else if (!hasHighHypothesis(kb)) gaps << QStringLiteral("0 confident hypotheses (need ≥1 recorded with confidence ≥ 0.8)");
     return gaps.join(QStringLiteral("; "));
 }
 
-const QStringList kModeTools{QStringLiteral("exploration_report"), QStringLiteral("research_note")};
+const QStringList kModeTools{QStringLiteral("record_patch"), QStringLiteral("research_note")};
 
 // Mode-only chat tools change only between prompts, while the session is idle.
 void setChatTools(OmcSession& s, ChatContext& ctx, const QStringList& show, const QStringList& hide) {
@@ -418,7 +418,6 @@ private:
     void runExplore() {
         ctx_->mode = std::make_shared<ModeState>();
         ctx_->mode->userGoal = in_.goal;
-        setTools({QStringLiteral("exploration_report")}, {});
         enterPhase(QStringLiteral("explore"), false, QStringLiteral("Starting exploration: %1").arg(in_.goal.left(60)));
         const Reply r = send(promptFile("exploration/explore.md") + QStringLiteral("\n\nUser request: ") + in_.goal, in_.turnLimit);
         if (stopped(r)) return;
@@ -485,7 +484,6 @@ private:
         spec.task = prior.isEmpty() ? goal : prior + QStringLiteral("\n\n") + goal;
         spec.maxTurns = in_.turnLimit;
         spec.systemAddendum = promptFile("exploration/explore.md");
-        spec.extraTools = QStringList{QStringLiteral("exploration_report")};
         spec.silent = false;
         const SubagentOutcome sub = runSubagent(*ctx_, spec, token_);
         if (sub.status == QLatin1String("aborted") || token_->cancelled()) {
@@ -503,7 +501,7 @@ private:
         }
 
         // PLAN
-        setTools({QStringLiteral("exploration_report")}, {});
+        setTools({QStringLiteral("record_patch")}, {});
         enterPhase(QStringLiteral("plan"), true, QStringLiteral("Subagent exploration complete. Moving to planning."));
         const QString summary = kb->summary();
         const QString synthesis = fill(promptFile("exploration/plan_synthesis.md"), {{"knowledge_summary", summary}});
@@ -593,7 +591,7 @@ private:
         ctx_->mode = kb;
 
         // EXPLORE: research_note withheld
-        setTools({QStringLiteral("exploration_report")}, {QStringLiteral("research_note")});
+        setTools({}, {QStringLiteral("research_note")});
         enterPhase(QStringLiteral("explore"), false, QStringLiteral("Starting research: %1").arg(in_.goal.left(60)));
         const Reply explore =
             send(promptFile("research/explore.md") + QStringLiteral("\n\nUser request: ") + in_.goal, in_.turnLimit);

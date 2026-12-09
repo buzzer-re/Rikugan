@@ -42,7 +42,7 @@ Task: Apply targeted binary patches in Binary Ninja based on the user's natural 
 
 7. **Report** — If called from `/modify`, you MUST call:
    ```
-   exploration_report(category="patch_result", address=..., summary="Patched X: old → new", original_hex="...", new_hex="...", evidence="redecompile confirms...")
+   record_patch(address=..., original_hex="...", new_hex="...", description="Patched X: old → new", verified=true, evidence="redecompile confirms...")
    ```
 
 8. **Annotate** each patched address with `set_comment` explaining what was changed and why.

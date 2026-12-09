@@ -269,11 +269,37 @@ QString recordFinding(ChatContext& chat, NotebookFinding f, NotebookFinding* out
                   : QStringLiteral("Recorded %1 (%2).").arg(out->id, state);
 }
 
+// A running /explore, /modify or /research collects its findings for its summary and plan too. A finding's relevance
+// there follows its confidence: the plan needs a hypothesis the agent is sure of (0.8 or more).
+void addToMode(ChatContext& chat, const NotebookFinding& f) {
+    if (!chat.mode || !chat.mode->cancelledNotice.isEmpty()) return;
+    const QString relevance = f.confidence >= 0.8  ? QStringLiteral("high")
+                              : f.confidence < 0.5 ? QStringLiteral("low")
+                                                   : QStringLiteral("medium");
+    chat.mode->addFinding(Finding{f.category, f.address, f.summary, f.evidence, relevance});
+    if (f.category == QLatin1String("function_purpose") && f.address)
+        chat.mode->addFunction(FunctionInfo{*f.address,
+                                            f.functionName.isEmpty() ? QStringLiteral("sub_%1").arg(*f.address, 0, 16) : f.functionName,
+                                            f.summary, relevance});
+}
+
 ToolResult recordFindingTool(ToolCall& call) {
     ChatContext& chat = chatOf(call);
     NotebookFinding f;
     f.summary = call.str("summary").trimmed();
-    if (f.summary.isEmpty()) return ToolResult::error(QStringLiteral("Error: 'summary' is empty. Put the fact itself there."));
+    if (f.summary.isEmpty()) {
+        // say what arrived, so a model that put the fact elsewhere sees where
+        QStringList sent;
+        for (auto it = call.args().begin(); it != call.args().end(); ++it)
+            if (it.key() != QLatin1String("summary") && !it.value().isNull() && it.value() != QJsonValue(QString()))
+                sent << it.key();
+        return ToolResult::error(
+            QStringLiteral("Error: 'summary' is empty, so nothing was recorded. It is required: the finding itself, in one or "
+                           "two sentences. You sent %1. Example: {\"summary\": \"decrypt_config RC4-decrypts the embedded "
+                           "configuration with the 16-byte key at 0x40c000.\", \"category\": \"function_purpose\", "
+                           "\"address\": 4201008, \"evidence\": \"0x401a52: rc4_init(&ctx, key_40c000, 16)\"}")
+                .arg(sent.isEmpty() ? QStringLiteral("no other argument") : sent.join(QStringLiteral(", "))));
+    }
     f.category = call.str("category");
     f.address = optionalAddress(call, "address");
     f.functionName = call.str("function_name").trimmed();
@@ -281,6 +307,7 @@ ToolResult recordFindingTool(ToolCall& call) {
     f.confidence = std::clamp(call.number("confidence"), 0.0, 1.0);
     NotebookFinding rec;
     const QString text = recordFinding(chat, f, &rec);
+    addToMode(chat, f);
     return findingResult(text, rec);
 }
 
@@ -456,53 +483,32 @@ ToolResult readArtifact(ToolCall& call) {
                               .arg(end < lines.size() ? QStringLiteral(" (next: offset %1)").arg(end) : QString(), out.join(QLatin1Char('\n'))));
 }
 
-ToolResult explorationReport(ToolCall& call) {
+// /modify's record of each patch it applied: the save card lists them, Discard writes the original bytes back.
+ToolResult recordPatch(ToolCall& call) {
     ChatContext& chat = chatOf(call);
-    if (!chat.mode) return ToolResult::error(QStringLiteral("Error: exploration_report is only available during /explore, /modify and /research."));
+    if (!chat.mode) return ToolResult::error(QStringLiteral("Error: record_patch is only available during /modify."));
     if (!chat.mode->cancelledNotice.isEmpty()) return ToolResult::ok(chat.mode->cancelledNotice);
-    Finding f;
-    f.category = call.has("category") ? call.str("category") : QStringLiteral("general");
-    f.address = optionalAddress(call, "address");
-    f.summary = call.str("summary");
-    f.evidence = call.has("evidence") ? call.str("evidence") : QString();
-    f.relevance = call.has("relevance") ? call.str("relevance") : QStringLiteral("medium");
-    chat.mode->addFinding(f);
-    const QString functionName = call.has("function_name") ? call.str("function_name") : QString();
-    if (f.category == QLatin1String("function_purpose") && f.address) {
-        const QString name = functionName.isEmpty() ? QStringLiteral("sub_%1").arg(*f.address, 0, 16) : functionName;
-        chat.mode->addFunction(FunctionInfo{*f.address, name, f.summary, f.relevance});
-    }
-    if (f.category == QLatin1String("patch_result")) {
-        if (f.address) {
-            auto bytes = [](const QString& h) {
-                QString s = h;
-                s.remove(QLatin1Char(' '));
-                const QByteArray b = QByteArray::fromHex(s.toLatin1());
-                return b.toHex().size() == s.size() ? b : QByteArray();
-            };
-            const QString orig = call.has("original_hex") ? call.str("original_hex") : QString();
-            const QString neu = call.has("new_hex") ? call.str("new_hex") : QString();
-            const QString ev = f.evidence.toLower();
-            chat.mode->addPatch(PatchRecord{*f.address, bytes(orig), bytes(neu), f.summary,
-                                            ev.contains(QLatin1String("verif")) || ev.contains(QLatin1String("confirm")), f.evidence});
-            if (chat.ui)
-                chat.ui->postUiEvent(QJsonObject{{"type", "rikugan_patch_applied"}, {"address", hex(*f.address)}, {"description", f.summary},
-                                                 {"original_hex", orig}, {"new_hex", neu}});
-        }
-        return ToolResult::ok(QStringLiteral("Patch logged: %1").arg(f.summary));
-    }
-    // the mode's findings go to the database's notebook too, where they persist and are verified
-    if (f.summary.trimmed().isEmpty()) return ToolResult::error(QStringLiteral("Error: 'summary' is empty. Put the finding itself there."));
-    NotebookFinding n;
-    n.summary = f.summary.trimmed();
-    n.category = f.category;
-    n.address = f.address;
-    n.functionName = functionName.trimmed();
-    n.evidence = f.evidence.trimmed();
-    n.confidence = f.relevance == QLatin1String("high") ? 0.8 : f.relevance == QLatin1String("low") ? 0.4 : 0.6;
-    NotebookFinding rec;
-    const QString text = recordFinding(chat, n, &rec);
-    return findingResult(QStringLiteral("Finding logged: [%1] %2. %3").arg(f.category, f.summary, text), rec);
+    const uint64_t ea = call.address("address");
+    auto bytes = [&call](const char* name) {
+        const QString given = call.str(name);
+        QString s = given;
+        s.remove(QLatin1Char(' '));
+        const QByteArray b = QByteArray::fromHex(s.toLatin1());
+        if (b.isEmpty() || b.toHex().size() != s.size())
+            throw ToolError(QStringLiteral("'%1' is not hex bytes (e.g. \"74 05\"): %2").arg(QLatin1String(name), given));
+        return b;
+    };
+    const QByteArray original = bytes("original_hex");
+    const QByteArray patched = bytes("new_hex");
+    const QString description = call.str("description").trimmed();
+    if (description.isEmpty()) return ToolResult::error(QStringLiteral("Error: 'description' is empty. Say what the patch changes."));
+    chat.mode->addPatch(PatchRecord{ea, original, patched, description, call.boolean("verified"), call.str("evidence").trimmed()});
+    if (chat.ui)
+        chat.ui->postUiEvent(QJsonObject{{"type", "rikugan_patch_applied"}, {"address", hex(ea)}, {"description", description},
+                                         {"original_hex", QString::fromLatin1(original.toHex(' '))},
+                                         {"new_hex", QString::fromLatin1(patched.toHex(' '))}});
+    return ToolResult::ok(QStringLiteral("Patch recorded at %1: %2 -> %3.")
+                              .arg(hex(ea), QString::fromLatin1(original.toHex(' ')), QString::fromLatin1(patched.toHex(' '))));
 }
 
 ToolResult researchNote(ToolCall& call) {
@@ -555,28 +561,27 @@ void registerChatTools(ToolRegistry& r) {
          ToolParam{"max_turns", ToolParam::Integer, "Maximum turns for the subagent (default: 20).", 20, {}, {}}},
         Blocking, 20000, spawnSubagent});
     r.add(ToolSpec{
-        "exploration_report", "chat",
-        "Log a structured finding during binary exploration. Call this whenever you discover something relevant to the "
-        "user's goal: a function's purpose, a key constant, a data structure, or a hypothesis about what to change.",
-        {ToolParam{"category", ToolParam::String, "Type of finding.", {},
-                   {"function_purpose", "data_structure", "constant", "hypothesis", "string_ref", "import_usage", "patch_result", "general"}, {}},
-         ToolParam{"address", ToolParam::Integer, "Address related to this finding (hex or decimal).", QJsonValue(QJsonValue::Null), {}, {}},
-         ToolParam{"function_name", ToolParam::String, "Name of the function (for function_purpose findings).", QJsonValue(QJsonValue::Null), {}, {}},
-         ToolParam{"summary", ToolParam::String, "Brief summary of the finding.", {}, {}, {}},
-         ToolParam{"evidence", ToolParam::String, "Supporting evidence (e.g. decompiled code snippet).", QJsonValue(QJsonValue::Null), {}, {}},
-         ToolParam{"relevance", ToolParam::String, "How relevant to the user's goal.", QJsonValue(QJsonValue::Null), {"low", "medium", "high"}, {}},
-         ToolParam{"original_hex", ToolParam::String,
-                   "Original bytes as hex string (for patch_result category). E.g. '74 05'.", QJsonValue(QJsonValue::Null), {}, {}},
-         ToolParam{"new_hex", ToolParam::String, "New patched bytes as hex string (for patch_result category). E.g. '75 05'.",
-                   QJsonValue(QJsonValue::Null), {}, {}}},
-        0, 20000, explorationReport});
+        "record_patch", "chat",
+        "Record a patch you applied during /modify, after verifying it: the save step lists every recorded patch, and "
+        "Discard writes their original bytes back. One call per patched address.",
+        {ToolParam{"address", ToolParam::Integer, "Address of the patched bytes (hex or decimal).", {}, {}, {}},
+         ToolParam{"original_hex", ToolParam::String, "The bytes before the patch, as hex, e.g. \"74 05\".", {}, {}, {}},
+         ToolParam{"new_hex", ToolParam::String, "The bytes written, as hex, e.g. \"eb 05\".", {}, {}, {}},
+         ToolParam{"description", ToolParam::String, "What the patch changes, e.g. \"jz -> jmp: the key check always passes\".", {}, {}, {}},
+         ToolParam{"verified", ToolParam::Boolean, "True when re-decompiling showed the intended change.", false, {}, {}},
+         ToolParam{"evidence", ToolParam::String, "What the re-decompilation shows.", QString(), {}, {}}},
+        0, 20000, recordPatch});
     r.add(ToolSpec{
         "record_finding", "chat",
-        "Record a fact you established about this binary in the database's findings notebook, where it persists across "
+        "Record one fact you established about this binary in the database's findings notebook, where it persists across "
         "chats and a separate read-only agent checks it against the binary. Record conclusions worth keeping (what a "
         "function does, a structure's layout, a key, an IOC, a vulnerability), each tied to an address or a function, "
-        "with the evidence you saw. Not for guesses you have not looked at.",
-        {ToolParam{"summary", ToolParam::String, "The fact, in one or two sentences.", {}, {}, {}},
+        "with the evidence you saw; during /explore, /modify and /research also your hypotheses about the user's goal. "
+        "'summary' is required and holds the finding itself. One finding per call: call it in parallel for several. "
+        "Example: {\"summary\": \"decrypt_config RC4-decrypts the embedded configuration with the 16-byte key at "
+        "0x40c000.\", \"category\": \"function_purpose\", \"address\": 4201008, \"function_name\": \"decrypt_config\", "
+        "\"evidence\": \"0x401a52: rc4_init(&ctx, key_40c000, 16)\", \"confidence\": 0.9}",
+        {ToolParam{"summary", ToolParam::String, "Required, never empty: the finding itself, in one or two sentences.", {}, {}, {}},
          ToolParam{"category", ToolParam::String, "Kind of finding.", QStringLiteral("general"),
                    {"function_purpose", "data_structure", "constant", "hypothesis", "string_ref", "import_usage", "vulnerability",
                     "ioc", "behavior", "general"},
@@ -585,7 +590,7 @@ void registerChatTools(ToolRegistry& r) {
          ToolParam{"function_name", ToolParam::String, "Function it is about.", QString(), {}, {}},
          ToolParam{"evidence", ToolParam::String,
                    "What shows it: a decompiled line, a cross-reference, a constant, with addresses.", QString(), {}, {}},
-         ToolParam{"confidence", ToolParam::Number, "Your confidence, 0 to 1.", 0.6, {}, {}}},
+         ToolParam{"confidence", ToolParam::Number, "Your confidence, 0 to 1; 0.8 or more when you are sure.", 0.6, {}, {}}},
         0, 20000, recordFindingTool});
     r.add(ToolSpec{
         "list_findings", "chat",
@@ -709,7 +714,7 @@ bool chatToolVisible(const ChatContext& chat, const QString& name) {
     if (name == QLatin1String("list_databases") || name == QLatin1String("open_database") ||
         name == QLatin1String("ask_database") || name == QLatin1String("list_rooms") || name == QLatin1String("read_room"))
         return chat.depth == 0 && databases::canOpenTab();
-    if (name == QLatin1String("exploration_report") || name == QLatin1String("research_note")) return chat.toolShown(name);
+    if (name == QLatin1String("record_patch") || name == QLatin1String("research_note")) return chat.toolShown(name);
     // the verifier judges one finding and changes nothing else; only it gives a verdict
     if (name == QLatin1String("submit_verdict")) return !chat.verifyingFinding.isEmpty();
     if (name == QLatin1String("record_finding") || name == QLatin1String("update_finding") || name == QLatin1String("save_artifact"))

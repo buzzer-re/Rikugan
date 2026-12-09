@@ -266,7 +266,6 @@ SubagentOutcome runSubagent(ChatContext& parent, const SubagentSpec& spec, const
     if (peer) child->setPhase(QStringLiteral("other database"), true);  // Mutating and Script tools refused
     else if (parent.phaseReadOnly()) child->setPhase(parent.phase(), true);  // a service agent stays read-only
     child->verifyingFinding = parent.verifyingFinding;
-    for (const QString& t : spec.extraTools) child->setToolShown(t, true);
 
     const RikuganConfig& cfg = RikuganConfig::instance();
     OmcOptions o;
