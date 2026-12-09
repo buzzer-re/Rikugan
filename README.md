@@ -94,7 +94,7 @@ The expand button in the panel's header (in Binary Ninja, also Plugins → Rikug
 
 Ask Rikugan to open another file and it opens it in a new tab once you agree. The agent can then read any open tab with its analysis tools, or hand a subagent the work there, to compare two builds or to look something up in a library. In the full-window view the chat list shows the chats of every tab, so you can move between them.
 
-The agents of the open tabs also talk to each other. An agent sends another database a question, or posts in a shared room such as `#loader-family`, and the other databases' chats receive it and answer from their own binaries. Each message shows as a card in both chats. The Rooms page shows every room as a conversation, with who is typing, and you can post there yourself to ask every open database at once.
+The chats of the open tabs also talk to each other. Each chat in a room has a handle such as `amber-fox`. An agent asks another chat or another database a question, or posts in a shared room such as `#loader-family`, and every chat invited to the room receives it, those of its own tab too, and answers from its own binary. A chat that is closed opens again to take the message. Each message shows as a card in the chats it leaves and reaches. On the Rooms page you start a room and pick its chats, or invite them all, and you see every room as a conversation, with who is typing; you can post there yourself to ask every chat in the room at once.
 
 |![The Rooms page: dropper.exe and payload.dll answering in #loader-family, with payload.dll typing](docs/releases/v2.1.0/rooms.png)|
 |:--:|

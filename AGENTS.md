@@ -44,7 +44,7 @@ src/common/
                           database's findings), FindingVerifier (checks each new finding with a read-only agent),
                           ArtifactStore (a database's saved artifacts), ChangeNotifier (the stores' UI-thread signal),
                           Mentions (composer @-mentions), Attachments (files sent with a message), Rooms (the rooms'
-                          logs), IrcBridge (questions and rooms between this process's databases, RoomResponder)
+                          members and logs), IrcBridge (messages and rooms between this process's chats, handles)
   mcp/                    McpClient (streamable HTTP, for the host's own MCP server)
   security/               Sanitize (injection markers, IOC redaction)
   config/                 RikuganConfig (~/.rikugan/config.json), Profile, Paths, ConnectionTest (a custom connection's
@@ -54,11 +54,12 @@ src/common/
                           transcript/ (TranscriptModel reducer, TranscriptView + delegate, Cards);
                           console/ (ConsoleHeader, ActivityStrip, Composer, Palette, ModelPicker, StatusLine,
                           AgentsPanel, LoginSheet, GetStarted, HostMcpBar, ChatManager); tools/ (bulk renamer page);
-                          findings/ (the Findings page), artifacts/ (the Artifacts page) and rooms/ (the Rooms page),
-                          opened by the header's page buttons; settings/; ChatHub (every live chat, outside the panels)
+                          findings/ (the Findings page), artifacts/ (the Artifacts page) and rooms/ (the Rooms page and
+                          its chat picker), opened by the header's page buttons; settings/; ChatHub (every live chat,
+                          outside the panels; reopens a chat for a room message)
   util/                   Files, Env (environment shared with libomc, home folder), Log, Embedded, CrashGuard,
                           ModuleLifetime, ModulePath (the plugin's own file), SystemTool (the OS's curl and tar)
-src/binja/                Plugin.cpp (sidebar, notifications, commands), host/ (BnHost, Python, BnHostMcp), tools/
+src/binja/                Plugin.cpp (sidebar, notifications, commands), host/ (BnHost, Python, BnHostMcp, FullWindow), tools/
 src/ida/                  sdk/Plugin.cpp (dock, hooks, actions), host/ (IdaHost, tools), sdk/ (SDK subclasses, -fno-rtti)
 tests/native/             QtTest suite (none tree) against omc's mock model server
 tests/ida/                idalib tool smoke test (rikugan_ida_tooltest)
@@ -168,7 +169,11 @@ Full window: the header's expand button (`PanelCore::setWindowToggle`) moves the
 `ChatManager` at its right: every open database's chats (`databases::all()`), refreshed on `ChatHub::chatsChanged` /
 `databasesChanged`. Choosing a chat turns the panel to its database. Binary Ninja registers every tab's database while
 the full-window tab is open, and `open_database` opens a file in a new tab (`databases::setTabOpener`,
-which waits for Binary Ninja's asynchronous `OnAfterOpenFile`).
+which waits for Binary Ninja's asynchronous `OnAfterOpenFile`). While a full-window chat is its window's current tab,
+Rikugan's own work never takes the user out of it (`binja/host/FullWindow.h`: `ChatInFront`, `bringBack`): `jump_to`
+moves the database's frame inside its tab, and a tab that `open_database` or the MCP server's view selection raises
+gives the front back to the chat (IDA: `jump_to` moves the view without activating it). The user's own navigation
+(Jump chips, findings, the renamer's rows: `Host::navigate`) still brings the database's tab to the front.
 
 ## Commands and Modes
 
@@ -209,11 +214,12 @@ which waits for Binary Ninja's asynchronous `OnAfterOpenFile`).
   settings, and fills it, and a typed model name is saved with them.
 - `smooth_streaming` (off by default) reveals streamed text a few characters per frame, each burst within
   `smooth_streaming_ms` (default 100); off, text shows as it arrives.
-- `~/.rikugan/sessions/<db id>/` — omc session files, `chats.json` and `database.json` (host and file, so the panel
-  can reopen the database's chats while nothing is open), `notebook.json` (the findings notebook), `artifacts/`
-  (`index.json` and `items/`, the saved artifacts); `~/.rikugan/scratch/<db id>/` — the session's working directory
+- `~/.rikugan/sessions/<db id>/` — omc session files, `chats.json` (each chat's session file, title and room handle)
+  and `database.json` (host and file, so the panel can reopen the database's chats while nothing is open),
+  `notebook.json` (the findings notebook), `artifacts/` (`index.json` and `items/`, the saved artifacts);
+  `~/.rikugan/scratch/<db id>/` — the session's working directory
   (oversized tool results, files the agent writes).
-- Findings (`record_finding`, `list_findings`, `update_finding`; `exploration_report` in the modes records too) live
+- Findings (`record_finding`, `list_findings`, `update_finding`; the modes record theirs with `record_finding` too) live
   in the database's `Notebook`, shared by its chats. While `verify_findings` is on (default), `FindingVerifier`
   checks each new or changed finding, one at a time, with a silent subagent that has only the host tools in a
   read-only phase, on `verifier_model` (empty: the chat's model). Only that agent sees `submit_verdict`, which marks
@@ -223,8 +229,8 @@ which waits for Binary Ninja's asynchronous `OnAfterOpenFile`).
   immutable, with its sha256, at most 64 MB each and 2 GB per database. `save_artifact` takes text, a file inside the
   session's working directory (canonical paths: no `..` or symlink leads out), or bytes of the database. The index
   names only a file inside `items/`.
-- `~/.rikugan/rooms/<room>/` — a room's `room.json` (members) and `messages.jsonl` (append-only, written under
-  `.lock`, damaged lines skipped on read, posts cut at 16 KB). See Rooms below.
+- `~/.rikugan/rooms/<room>/` — a room's `room.json` (its member chats) and `messages.jsonl` (append-only, written
+  under `.lock`, damaged lines skipped on read, posts cut at 16 KB). See Rooms below.
 - `~/.rikugan/logs/crash-log-<YYYYMMDD-HHMMSS>-<pid>.log` — crash logs (`util/CrashGuard.h`); a crash in Rikugan
   also saves `<database>.rikugan-recovered.<ext>` beside each open database. New threads call
   `crash::guardThread()` first.
@@ -265,43 +271,89 @@ registry.add(rk::ToolSpec{
   sees `Error: ...`) or a returned message.
 - Results are text for the model; addresses print as `rk::hex(ea)`.
 
-## Rooms Between Databases
+## Rooms Between Chats
 
 Where one host process holds several databases (Binary Ninja's tabs: `databases::canOpenTab()`), a top-level chat's
 omc session is opened with `set_irc_bridge` (`OmcOptions::ircBridge`) and omc's `wait` tool: omc's own peer messaging,
-carried to the other databases. The model uses omc's addressing unchanged: `write agent://<database>` messages another
-database's agent, `write agent://#<room>` posts in a room, `wait` collects answers; `list_rooms` and `read_room` read
-the rooms (prompt `prompts/system/rooms.md`). A database's address is its file name, `-2`, `-3` ... when two open ones
-share it (`irc::databaseAddress`, also shown by `list_databases` and `list_rooms`).
+carried to the other chats. The model uses omc's addressing unchanged: `write agent://<handle>` messages one chat,
+`write agent://<database>` one chat of another database, `write agent://#<room>` posts in a room, `wait` collects
+answers; `list_rooms`, `read_room` and `create_room` read and make the rooms (prompt `prompts/system/rooms.md`, which
+names the chat's handle). A database's address is its file name, `-2`, `-3` ... when two open ones share it
+(`irc::databaseAddress`, also shown by `list_databases` and `list_rooms`).
 
+- Members are chats. A chat's handle (`ChatEntry::handle` in `chats.json`, also in its `ChatContext`) is an adjective and
+  an animal (`amber-fox`), given the first time it joins a room (`irc::memberOf`, UI thread: `ChatIndex` lives there;
+  routing threads reach it through `onMain`), unique among the chats of the open databases and the rooms' members
+  (`-2`, `-3` ... on a clash). `room.json` is `{id, created_at, created_by (a handle or "you"), members: [{name
+  (handle), db (database id), address, chat (chat id), title, delivered}], removed: ["<db>/<chat>"]}`. The user is in
+  every room and never listed.
+- Rooms are made by the Rooms page (+ New room: a name and a checklist of every chat of every open database by
+  database, `RoomInviteDialog`, nothing ticked at first, Select all / Select none; the members panel's Invite adds
+  chats the same way, members ticked and fixed), by `create_room` (`invite`: chat
+  ids or handles, or `["all"]`, the default; on an existing room it invites), or by an agent's first post to a room
+  that does not exist, which invites every chat (`irc::openChats`: every used chat of the open databases). A chat that
+  posts in a room it is not in joins it. `RoomStore::post` never creates a room.
+- The user removes a chat from a room (the members panel, `irc::removeFromRoom`): it gets nothing more from it, its
+  pending answers there are dropped, and it is listed in `removed`, so neither its own post nor `create_room` brings
+  it back; the user's invite does.
 - omc sends the addresses its registry does not know as `irc_outgoing`; `SessionListener` hands them to
   `irc::outgoing`, which routes them on a thread of its own and answers `irc_outgoing_result` (omc waits 10 s).
-- Chats with a bridged session register with `irc::attach` (`irc::detach` when the session closes). A message for a
-  database goes to one of its chats (`irc_deliver`): the one that last asked the sender's database, else a running
-  one, else the most recently used. omc's rules apply there: a busy chat reads it at its next step, a `wait` ends, an
-  idle chat is woken with a run of its own (`ChatSession` tracks it from `agent_start` to `agent_end`, `omcRun_`).
-- A room post is stored (`RoomStore`) and, while `rooms_auto_answer` is on (Settings › Behavior, default on),
-  reaches one chat of every other open database as an omc broadcast leg (`[#room] text`). A database with no live
-  chat answers through its `RoomResponder` instead (owned by its `DbContext`, stopped in `stopBackgroundWork`): one
-  silent read-only subagent at a time with only the host tools, at most 8 queued, prompt
-  `prompts/agents/room_answer.md`; its answer goes to the room and to the asker, `NO_ANSWER` stays silent.
-- A chat's first message back to the sender of a room post it received (`write agent://<sender>`, or
-  `agent://user` for the user's posts) answers that post: it goes into the room under the post and to the chat that
-  posted it (`answerInRoom`). Posting in the room itself clears that.
-- Typing: while a chat's run that a room post woke lasts, and while a responder looks, the room marks that database
-  as typing (`RoomStore::setTyping`, in memory, notifies the room). Its post clears the mark, and so does the end of
-  its run (`irc::runEnded` from `ChatSession::setBusy`). The Rooms page shows "… is typing" under the messages and in
-  the room list; its dots move only while it shows.
-- Loop guard: a run that a message woke (`ChatContext::roomWoken`) wakes no idle chat with what it sends. Its posts
-  still reach busy chats and the room, and a message to an idle chat is refused with a reason. Two databases cannot
-  keep each other running.
-- Every message leaves a `rikugan_room` card (`ItemKind::Room`) in the chat that sent it and the chat it reached;
-  a room's card opens it on the Rooms page. The header's Rooms button counts and highlights unread posts. The Rooms
-  page shows each room as a chat (sender avatars and colours, the user's posts on the right, answers quoting their
-  post) and posts as "you".
+- Chats with a bridged session register with `irc::attach` (`irc::detach` when the session closes). A message reaches
+  a chat as `irc_deliver`; omc's rules apply there: a busy chat reads it at its next step, a `wait` ends, an idle chat
+  is woken with a run of its own (`ChatSession` tracks it from `agent_start` to `agent_end`, `omcRun_`).
+- A chat whose session is closed is reopened to take a message: `irc::setChatOpener` is the UI's hook (`ChatHub`
+  registers it; the agent layer holds no `ChatSession`), which adds the chat to the hub if needed and resumes its
+  session (`ChatSession::ensureOpen`); a delivery to a session still opening waits on its worker. Opening may close
+  another idle session (the 4-session limit); a chat a message is waking (`ChatContext::waking`, run not started) is not
+  closed. The panel showing that database follows a chat the hub added this way (`ChatHub::chatAdded`).
+- Delivery is store-and-forward. A room post is stored (`RoomStore`, its `ts` always later than the room's previous
+  one), and each member's `delivered` is the `ts` of the newest message it has been given (an invited chat starts at
+  the room's newest). `irc::deliverUnread` gives a chat a room's unread messages (others', after its mark, direct
+  messages excluded) as one omc broadcast leg (one message: `[#room] text` from the sender's handle, or `user` for the
+  user's posts; several: from `#room`, one `[#room] sender: text` line each, more than 8 as a note pointing to
+  `read_room` plus the last 8), so they wake one run at the depth of the deepest; then it moves its mark. One delivery
+  at a time in the process (`pump`), so a message reaches a chat once. It runs for a post's open members (`spread`),
+  when a chat's session opens (`irc::attach`), and when any run of a chat starts (`agent_start`: then it reads them at
+  its next step). So a chat
+  that could not take a post (its database closed, its session closed when the post could not reopen it, idle when
+  the loop guard held) gets it when it next opens or runs: nothing posted is lost. While `rooms_auto_answer` is off
+  (Settings › Behavior, default on) nothing is delivered and the posts wait. The sender's result, card and the page's
+  note name the chats reached, those waiting, and those that never will (their chat was deleted).
+- `write agent://<handle>` reaches that chat (signed with the sender's handle). `write agent://<database>` reaches
+  one chat of that database (signed with the sender's database address): the one that last asked the sender's
+  database, else a running one, else the most recently used, else its most recent chat reopened (a new one when it
+  has none). Both reopen a closed chat.
+- Mentions: a post's `@handle` tokens naming members (`RoomStore::mentions`) make it wake only those chats; the others
+  get it at their next run. The Rooms page's composer completes `@` from the room's members and highlights mentions.
+- A chat's conversation room (`Registry::roomOf`): the room whose messages it was last given, or that of a direct
+  message from a chat in that conversation. Its direct messages to members of that room are also stored there as
+  `type: "direct"` with `to` (shown on the page and by `read_room`, delivered to nobody else), so the user follows a
+  conversation the room started. A prompt of the user's ends it (`irc::userPrompted`).
+- A chat's first message back to the sender of a room post it received (`write agent://<handle>`, or `agent://user`
+  for the user's posts) answers that post: it goes into the room under the post and to the chat that posted it
+  (`answerInRoom`). Posting in the room itself clears that.
+- Typing is computed, never stored (`irc::typing`): a chat types in a room while it has an answer to write there
+  (`Registry::answering`: a room delivery woke it while idle, or a direct message of the room's conversation reached
+  it) and its run is going on (`ChatContext::running`). Its post in the room (or its direct message shown there) ends
+  it, and so do the end of its run (`irc::runEnded` from `ChatSession::setBusy`), its session closing, its removal and
+  a prompt of the user's. A chat busy with other work when a post arrives is not shown typing. Each change, and each
+  run start (`irc::runStarted`), signals the room (`RoomStore::changed`). The Rooms page shows "… is typing" under the
+  messages and in the room list; its dots move only while it shows.
+- Loop guard: every run has a depth (`ChatContext::runDepth`): 0 for a prompt of Rikugan's, d+1 for a run that a
+  message from a depth-d run woke (each stored message carries its sender's depth as `hop`; `deliver` raises the
+  target's `nextDepth`, read when its run starts). Decided on omc's event thread at `agent_start` (`SessionListener`:
+  the session's `busy()` means a prompt is in flight), before the run's first tool call. Only a run below
+  `irc::kMaxWakeDepth` (3) wakes or reopens an idle chat, so the user can ask A to get help from B and get the answer
+  back, and two chats cannot keep each other running. A deeper run's posts reach busy chats at once and wait for the
+  idle ones (their next run or opening); its direct message to an idle chat is refused with a reason.
+- Every message leaves a `rikugan_room` card (`ItemKind::Room`) in the chat that sent it ("reached N chats", and the
+  ones not reached) and the chats it reached; a room's card opens it on the Rooms page. The header's Rooms button
+  counts and highlights unread posts. The Rooms page shows each room as a chat (avatars and colours per handle, the
+  members with their database and chat title, the user's posts on the right, answers quoting their post) and posts
+  as "you".
 - Peer writes (`write` whose path is `agent://...`) need no permission card; every other write still asks.
-- Text from other databases passes `sanitize::stripInjectionMarkers` before a model sees it and is plain text on the
-  page and the cards.
+- Text from other chats passes `sanitize::stripInjectionMarkers` before a model sees it and is plain text on the page
+  and the cards.
 
 ## Binary Ninja's MCP Server
 
