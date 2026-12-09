@@ -26,8 +26,10 @@ public:
     // The cursor of this view, reported by the plugin's UI notifications (any thread).
     void setCurrentLocation(uint64_t addr);
 
-    // True when the UI moved to `ea` (runs on the main thread).
-    bool navigateTo(uint64_t ea);
+    // True when the UI moved to `ea` (runs on the main thread). `show`: the database's tab comes to the front (the
+    // user's click). Else (the agent's jump) a full-window chat in front stays there: the database's frame moves in
+    // its tab behind it.
+    bool navigateTo(uint64_t ea, bool show);
     // runPython for a tool call: cancellation follows `cancelled`.
     PythonResult runGuardedPython(const QString& code, const std::function<bool()>& cancelled);
     // Runs trusted Rikugan Python (not the guard) in BN's interpreter: `source` is exec'd in a fresh dict holding

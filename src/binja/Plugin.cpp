@@ -28,6 +28,7 @@
 
 #include "binja/host/BnHost.h"
 #include "binja/host/BnHostMcp.h"
+#include "binja/host/FullWindow.h"
 #include "common/agent/Actions.h"
 #include "common/agent/Databases.h"
 #include "common/agent/DbContext.h"
@@ -103,13 +104,8 @@ std::shared_ptr<rk::DbContext> dbFor(const BinaryViewRef& bv) {
     return db;
 }
 
-constexpr const char* kFullWindowTab = "rikugan_full_window";
-
-QWidget* fullWindowTab(UIContext* ui) {
-    for (QWidget* tab : ui->getTabs())
-        if (tab->objectName() == QLatin1String(kFullWindowTab)) return tab;
-    return nullptr;
-}
+using rk::binja::fullWindowTab;
+using rk::binja::kFullWindowTab;
 
 // A Binary Ninja window for UI work started outside a click: the active one, which is null while another program has
 // the focus, else the one showing Rikugan, else any.
@@ -130,6 +126,8 @@ struct PendingTabs {
     std::map<QString, std::shared_ptr<rk::DbContext>> opened;  // path -> its database (null: waiting)
 };
 PendingTabs g_pendingTabs;
+// open_database's path -> the full-window chats in front when Binary Ninja began opening it (main thread only)
+std::map<QString, rk::binja::FrontTabs> g_frontWhileOpening;
 
 QString samePath(const QString& path) {
     const QFileInfo fi(path);
@@ -250,14 +248,18 @@ public:
     }
     void OnAfterOpenFile(UIContext* context, FileContext* file, ViewFrame* frame) override {
         if (!frame) return;
+        const QString key = samePath(file->getFilename());
+        // open_database's tab, raised once loaded: a chat the user was reading comes back over it
+        if (auto it = g_frontWhileOpening.find(key); it != g_frontWhileOpening.end()) {
+            rk::binja::bringBack(it->second, context->getTabForFile(file));
+            g_frontWhileOpening.erase(it);
+        }
         {
             std::lock_guard<std::mutex> g(g_pendingTabs.mu);
-            auto it = g_pendingTabs.opened.find(samePath(file->getFilename()));
+            auto it = g_pendingTabs.opened.find(key);
             if (it != g_pendingTabs.opened.end()) {
                 it->second = dbFor(frame->getCurrentBinaryView());
                 g_pendingTabs.cv.notify_all();
-                // the agent opened it from the full-window chat: the chats stay in front
-                if (QWidget* full = fullWindowTab(context)) context->activateTab(full);
                 return;
             }
         }
@@ -436,7 +438,7 @@ BINARYNINJAPLUGIN bool UIPluginInit() {
             {"synMeta", getThemeColor(DataSymbolColor)},
         };
     });
-    // open_database: a new tab of the user's, opened on the main thread; the full-window chats stay in front
+    // open_database: a new tab of the user's, opened on the main thread; a full-window chat in front stays there
     rk::databases::setTabOpener([](const QString& path, const std::shared_ptr<rk::CancelToken>& token,
                                    QString* error) -> std::shared_ptr<rk::DbContext> {
         const QString key = samePath(path);
@@ -459,7 +461,11 @@ BINARYNINJAPLUGIN bool UIPluginInit() {
                     return;
                 }
             }
+            // Binary Ninja raises the new tab, now and again once it has loaded (OnAfterOpenFile)
+            const rk::binja::ChatInFront front;
+            if (front) g_frontWhileOpening[key] = front.tabs();
             started = ui->openFilename(path);
+            if (!started) g_frontWhileOpening.erase(key);
         });
         if (!db && started) {
             // loading a large binary takes a while; the user's Stop ends the wait (the tab still opens)

@@ -32,7 +32,7 @@ void registerNavigationTools(ToolRegistry& registry) {
         {param("address", ToolParam::String, "Address to jump to (hex string, e.g. '0x401000')")}, MainThread,
         [](ToolCall& call) {
             const uint64_t ea = call.address("address");
-            if (bnHost(call).navigateTo(ea)) return ToolResult::ok(QStringLiteral("Jumped to %1").arg(hex(ea)));
+            if (bnHost(call).navigateTo(ea, false)) return ToolResult::ok(QStringLiteral("Jumped to %1").arg(hex(ea)));
             return ToolResult::ok(QStringLiteral("Could not navigate to %1. Ensure the Rikugan panel was opened from "
                                                  "the active Binary Ninja UI.")
                                       .arg(hex(ea)));

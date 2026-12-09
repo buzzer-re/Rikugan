@@ -11,6 +11,7 @@
 #include <uicontext.h>
 
 #include "binja/host/BnHost.h"
+#include "binja/host/FullWindow.h"
 #include "common/agent/HostMcp.h"
 
 using namespace BinaryNinja;
@@ -146,6 +147,15 @@ void installHostMcp() {
         if (!bn || !bn->view()) throw ToolError(QStringLiteral("no Binary Ninja database for this chat"));
         BinaryView& bv = *bn->view();
         const QString session = QString::number(bv.GetFile()->GetSessionId());
+        // the server's active view follows the UI: selecting it may raise its tab, and a full-window chat the user
+        // is reading comes back to the front (main thread; a closing host has no UI left to restore)
+        struct KeepFront {
+            Host& host;
+            FrontTabs tabs;
+            ~KeepFront() {
+                if (!tabs.empty()) host.runOnMainThread([this] { bringBack(tabs); }, MainAccess::Read);
+            }
+        } keep{host, onMain(host, MainAccess::Read, [] { return chatsInFront(); })};
         // HostMcp serializes calls, so the cache needs no lock of its own
         static std::map<QString, QString> handles;  // file session -> view handle
         auto it = handles.find(session);

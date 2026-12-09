@@ -2,10 +2,12 @@
 
 #include <QUuid>
 
+#include <filecontext.h>
 #include <uicontext.h>
 #include <viewframe.h>
 
 #include "binja/host/BnPython.h"
+#include "binja/host/FullWindow.h"
 #include "binja/tools/BnTools.h"
 #include "common/agent/RecentSessions.h"
 
@@ -16,6 +18,14 @@ namespace rk::binja {
 namespace {
 
 constexpr const char* kInstanceIdKey = "rikugan_db_id";
+
+// The UI's open file of `view`, or null (main thread).
+FileContext* fileContextOf(BinaryView& view) {
+    const BNFileMetadata* key = view.GetFile()->GetObject();
+    for (FileContext* fc : FileContext::getOpenFileContexts())
+        if (fc->getMetadata()->GetObject() == key) return fc;
+    return nullptr;
+}
 
 }  // namespace
 
@@ -114,23 +124,35 @@ std::optional<std::pair<uint64_t, uint64_t>> BnHost::currentSelection() const {
     }
 }
 
-bool BnHost::navigateTo(uint64_t ea) {
+bool BnHost::navigateTo(uint64_t ea, bool show) {
     // Navigate takes "<view type>:<binary view type>" (Linear:PE, Graph:ELF): the view the user has open on this
     // database, else its linear view. Both reach this database's frame whichever window is active; the active
     // frame is the last resort (it is another window's when that one has the focus).
+    const std::string linear = "Linear:" + view_->GetTypeName();
     const bool ok = onMain(*this, MainAccess::Read, [&]() -> bool {
+        FileContext* file = fileContextOf(*view_);
+        ViewFrame* frame = file ? file->getCurrentViewFrame() : nullptr;
+        if (show) {
+            // out of the full-window chat too
+            if (UIContext* ui = frame ? UIContext::contextForWidget(frame) : nullptr)
+                if (QWidget* tab = ui->getTabForFile(file)) ui->activateTab(tab);
+        } else if (const ChatInFront front; front) {
+            // Navigate would raise the database's tab: its frame moves where it is (and the chat comes back to the
+            // front if Binary Ninja raised the tab anyway)
+            return frame && (frame->navigate(view_, ea) || frame->navigate(QString::fromStdString(linear), ea));
+        }
         const std::string current = view_->GetCurrentView();
         if (!current.empty() && view_->Navigate(current, ea)) return true;
-        if (view_->Navigate("Linear:" + view_->GetTypeName(), ea)) return true;
+        if (view_->Navigate(linear, ea)) return true;
         UIContext* ctx = UIContext::activeContext();
-        ViewFrame* frame = ctx ? ctx->getCurrentViewFrame() : nullptr;
-        return frame && frame->navigate(view_, ea);
+        ViewFrame* active = ctx ? ctx->getCurrentViewFrame() : nullptr;
+        return active && active->navigate(view_, ea);
     });
     if (ok) setCurrentLocation(ea);
     return ok;
 }
 
-void BnHost::navigate(uint64_t ea) { navigateTo(ea); }
+void BnHost::navigate(uint64_t ea) { navigateTo(ea, true); }
 
 bool BnHost::runOnMainThread(const std::function<void()>& fn, MainAccess) {
     if (BinaryNinja::IsMainThread()) {

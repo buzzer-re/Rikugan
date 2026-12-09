@@ -19,7 +19,8 @@ void registerNavigationTools(ToolRegistry& reg, IdaHost&) {
     addTool(reg, "jump_to", "navigation", "Jump the IDA disassembly view to the specified address.",
             {strParam("address", "Address to jump to (hex string, e.g. '0x401000')")}, 0, [](ToolCall& call) {
                 const ea_t ea = call.address("address");
-                const bool ok = jumpto(ea);
+                // the view moves without being activated: the full-window chat (a tab beside it) stays in front
+                const bool ok = jumpto(ea, -1, 0);
                 return ToolResult::ok((ok ? QStringLiteral("Jumped to ") : QStringLiteral("Failed to jump to ")) + hx(ea));
             });
 
