@@ -495,6 +495,7 @@ struct PanelCore::Impl {
                 c->answerQuestion(it.requestId, UserAnswer{false, text});
                 m->resolveCard(r, text);
                 composer->addAttachments(attachments);  // an answer carries no files: they wait for the next message
+                view->scrollToEnd();
                 return;
             }
         }
