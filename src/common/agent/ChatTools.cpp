@@ -78,16 +78,6 @@ ToolResult saveMemory(ToolCall& call) {
     return ToolResult::ok(QStringLiteral("Saved to RIKUGAN.md: [%1] %2").arg(category, fact));
 }
 
-// A subagent run the user's message cut short: what it had so far, and what to do about it.
-ToolResult interruptedResult(const SubagentOutcome& out) {
-    ToolResult r = ToolResult::ok(
-        QStringLiteral("Stopped early because the user sent a message: read it first. Do not count this as finished work; "
-                       "start the subagent again if its task still matters.\n\nWhat it had so far:\n%1")
-            .arg(out.text.isEmpty() ? QStringLiteral("(nothing yet)") : sanitize::stripInjectionMarkers(out.text)));
-    r.details.insert(QStringLiteral("subagentId"), out.id);
-    return r;
-}
-
 ToolResult spawnSubagent(ToolCall& call) {
     ChatContext& chat = chatOf(call);
     const QString task = call.str("task");
@@ -95,9 +85,7 @@ ToolResult spawnSubagent(ToolCall& call) {
     SubagentSpec spec;
     spec.task = task;
     spec.maxTurns = int(call.integer("max_turns"));
-    spec.yieldsToUser = chat.depth == 0;
     const SubagentOutcome out = runSubagent(chat, spec, call.token());
-    if (out.status == QLatin1String("interrupted")) return interruptedResult(out);
     if (out.status == QLatin1String("error") && out.text.isEmpty())
         return ToolResult::error(QStringLiteral("Subagent error: %1").arg(out.error));
     ToolResult r = ToolResult::ok(sanitize::stripInjectionMarkers(out.text.isEmpty() ? QStringLiteral("(Subagent produced no output)") : out.text));
@@ -208,9 +196,7 @@ ToolResult askDatabase(ToolCall& call) {
     spec.task = task;
     spec.maxTurns = int(call.integer("max_turns"));
     spec.database = db;
-    spec.yieldsToUser = chat.depth == 0;
     const SubagentOutcome out = runSubagent(chat, spec, call.token());
-    if (out.status == QLatin1String("interrupted")) return interruptedResult(out);
     if (out.status == QLatin1String("error") && out.text.isEmpty())
         return ToolResult::error(QStringLiteral("Subagent error: %1").arg(out.error));
     ToolResult r = ToolResult::ok(sanitize::stripInjectionMarkers(out.text.isEmpty() ? QStringLiteral("(Subagent produced no output)") : out.text));

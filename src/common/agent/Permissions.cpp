@@ -2,6 +2,9 @@
 
 #include <vector>
 
+#include <QJsonDocument>
+
+#include "common/agent/Subagents.h"
 #include "common/config/RikuganConfig.h"
 #include "common/omc/OmcSession.h"
 #include "common/util/ModuleLifetime.h"
@@ -86,31 +89,39 @@ bool PermissionState::intercept(const QJsonObject& frame, const std::shared_ptr<
         respond(session, id, true);
         return true;
     }
+    const QJsonObject card{{"type", "rikugan_permission"},
+                           {"key", id},
+                           {"tool", tool},
+                           {"kind", permissionKindName(*kind)},
+                           {"title", title.section(QLatin1Char('\n'), 0, 0)},
+                           {"details", nl < 0 ? QString() : title.mid(nl + 1)},
+                           {"subagentId", subagentId}};
     std::function<void(const QJsonObject&)> sink;
     {
         std::lock_guard<std::mutex> g(mu_);
-        pending_[id] = Pending{*kind, tool, session};
+        pending_[id] = Pending{*kind, tool, session, subagentId};
         sink = sink_;
     }
-    if (sink)
-        sink(QJsonObject{{"type", "rikugan_permission"},
-                         {"key", id},
-                         {"tool", tool},
-                         {"kind", permissionKindName(*kind)},
-                         {"title", title.section(QLatin1Char('\n'), 0, 0)},
-                         {"details", nl < 0 ? QString() : title.mid(nl + 1)},
-                         {"subagentId", subagentId}});
-    else
+    if (!sink) {
         answer(id, PermissionChoice::Deny);  // nobody can ask the user (headless chat)
+        return true;
+    }
+    sink(card);
+    if (!subagentId.isEmpty())
+        SubagentRegistry::instance().appendFrame(subagentId, QJsonDocument(card).toJson(QJsonDocument::Compact).toStdString());
     return true;
 }
 
 bool PermissionState::cancelRequest(const QString& omcId) {
+    QString subagentId;
     {
         std::lock_guard<std::mutex> g(mu_);
-        if (!pending_.erase(omcId)) return false;
+        auto it = pending_.find(omcId);
+        if (it == pending_.end()) return false;
+        subagentId = it->second.subagentId;
+        pending_.erase(it);
     }
-    resolved(omcId, "cancelled");
+    resolved(omcId, subagentId, "cancelled");
     return true;
 }
 
@@ -142,7 +153,7 @@ void PermissionState::answer(const QString& key, PermissionChoice c) {
                                                              : "allowed_once";
     for (const auto& [k, p] : answered) {
         respond(p.session, k, approve);
-        resolved(k, outcome);
+        resolved(k, p.subagentId, outcome);
     }
 }
 
@@ -154,7 +165,7 @@ void PermissionState::cancelAll() {
     }
     for (const auto& [k, p] : all) {
         respond(p.session, k, false);
-        resolved(k, "cancelled");
+        resolved(k, p.subagentId, "cancelled");
     }
 }
 
@@ -173,13 +184,16 @@ void PermissionState::respond(const std::weak_ptr<OmcSession>& session, const QS
     });
 }
 
-void PermissionState::resolved(const QString& key, const char* outcome) {
+void PermissionState::resolved(const QString& key, const QString& subagentId, const char* outcome) {
     std::function<void(const QJsonObject&)> sink;
     {
         std::lock_guard<std::mutex> g(mu_);
         sink = sink_;
     }
-    if (sink) sink(QJsonObject{{"type", "rikugan_permission_resolved"}, {"key", key}, {"outcome", QLatin1String(outcome)}});
+    const QJsonObject end{{"type", "rikugan_permission_resolved"}, {"key", key}, {"outcome", QLatin1String(outcome)}};
+    if (sink) sink(end);
+    if (!subagentId.isEmpty())
+        SubagentRegistry::instance().appendFrame(subagentId, QJsonDocument(end).toJson(QJsonDocument::Compact).toStdString());
 }
 
 }  // namespace rk

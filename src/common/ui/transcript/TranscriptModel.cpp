@@ -1053,6 +1053,8 @@ void TranscriptModel::refreshAgents() {
         }
         if (changed) touch(i);
     }
+    // the activity strip counts the agents the Agents panel lists: one Clear finished removed (or an earlier
+    // session's, replayed) leaves it; a spawn whose id is not known yet stays while it runs
     bool changed = false;
     ChatActivity next = activity_;
     for (AgentRow& r : next.agents) {
@@ -1072,6 +1074,9 @@ void TranscriptModel::refreshAgents() {
             }
         }
     }
+    changed |= next.agents.removeIf([](const AgentRow& r) {
+        return r.id.isEmpty() ? r.status != QLatin1String("running") : !SubagentRegistry::instance().get(r.id);
+    }) > 0;
     if (changed) {
         activity_ = next;
         Q_EMIT activityChanged();
@@ -1266,6 +1271,7 @@ void TranscriptModel::applyTranscript(const QJsonArray& messages) {
     tools_.clear();
     endResetModel();
     if (!activity_.running) settleAgents();  // a run that stopped before its subagents reported
+    refreshAgents();  // the strip counts only the agents the registry still has
     Q_EMIT activityChanged();
     Q_EMIT awaitingChanged();
 }

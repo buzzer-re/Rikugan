@@ -1,6 +1,8 @@
 // Disk / shell tool approvals against omc's mock model: omc asks before each read/write/edit/bash call and Rikugan
 // answers from the chat's grants (Permissions.h).
 #include <QFile>
+#include <QJsonDocument>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -8,6 +10,8 @@
 #include "TestEnv.h"
 #include "common/agent/ChatSession.h"
 #include "common/agent/DbContext.h"
+#include "common/agent/Permissions.h"
+#include "common/agent/Subagents.h"
 #include "common/config/RikuganConfig.h"
 
 namespace {
@@ -230,6 +234,36 @@ private Q_SLOTS:
         QVERIFY(r.done);
         QCOMPARE(runs.load(), 1);
         QCOMPARE(kinds, (QList<rk::ApprovalRequest::Kind>{rk::ApprovalRequest::Script}));
+    }
+
+    // A subagent's permission card shows in the subagent's own chat too (its transcript in the registry), and the
+    // answer given in either copy closes both.
+    void subagentPermissionReachesItsChat() {
+        rk::SubagentInfo info;
+        info.name = "helper";
+        info.status = rk::SubagentStatus::Running;
+        const QString id = rk::SubagentRegistry::instance().add(info);
+        const auto cleanup = qScopeGuard([&] {
+            rk::SubagentRegistry::instance().update(id, [](rk::SubagentInfo& i) { i.status = rk::SubagentStatus::Completed; });
+            rk::SubagentRegistry::instance().removeFinished();
+        });
+        rk::PermissionState perms;
+        QList<QJsonObject> chatFrames;
+        perms.setSink([&chatFrames](const QJsonObject& f) { chatFrames << f; });
+        const QJsonObject ask{{"type", "extension_ui_request"}, {"id", "q1"}, {"method", "select"}, {"title", "Allow tool: bash\nls /tmp"}};
+        QVERIFY(perms.intercept(ask, nullptr, id));
+        auto types = [&id] {
+            QStringList t;
+            for (const std::string& j : rk::SubagentRegistry::instance().frames(id))
+                t << QJsonDocument::fromJson(QByteArray::fromStdString(j)).object().value("type").toString();
+            return t;
+        };
+        QCOMPARE(types(), QStringList{"rikugan_permission"});
+        QCOMPARE(chatFrames.size(), 1);
+        QCOMPARE(chatFrames[0].value("subagentId").toString(), id);
+        perms.answer("q1", rk::PermissionChoice::AllowOnce);
+        QCOMPARE(types(), (QStringList{"rikugan_permission", "rikugan_permission_resolved"}));
+        QCOMPARE(chatFrames.last().value("outcome").toString(), QStringLiteral("allowed_once"));
     }
 
     void cleanupTestCase() {

@@ -28,7 +28,8 @@ QString permissionKindName(PermissionKind k);  // "read" | "write" | "edit" | "b
 class PermissionState {
 public:
     // Where requests and resolutions go (the chat's EventQueue): {"type":"rikugan_permission", ...} and
-    // {"type":"rikugan_permission_resolved", ...}. Set once by the chat.
+    // {"type":"rikugan_permission_resolved", ...}. Set once by the chat. A subagent's request and its resolution also
+    // go to that subagent's own transcript, so the card shows in its chat as well; either copy answers it.
     void setSink(std::function<void(const QJsonObject&)> sink);
 
     // The chat grant, or the global setting for that kind.
@@ -55,9 +56,10 @@ private:
         PermissionKind kind;
         QString tool;
         std::weak_ptr<OmcSession> session;
+        QString subagentId;  // empty: the chat's own session
     };
     void respond(const std::weak_ptr<OmcSession>& session, const QString& omcId, bool approve);
-    void resolved(const QString& key, const char* outcome);
+    void resolved(const QString& key, const QString& subagentId, const char* outcome);
 
     mutable std::mutex mu_;
     std::set<PermissionKind> grants_;

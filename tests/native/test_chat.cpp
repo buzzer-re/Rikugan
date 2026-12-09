@@ -145,35 +145,22 @@ private Q_SLOTS:
         QVERIFY(chat->queued().isEmpty());
     }
 
-    // a subagent the chat's agent started gives way to a message the user typed: it returns at once, marked
-    // interrupted, instead of holding the message back until it finishes
-    void toolSubagentYieldsToTheUser() {
+    // a subagent the chat's agent started runs to its end: nothing the user does in the chat cuts it short (only its
+    // own chat steers it, and Stop cancels it)
+    void toolSubagentRunsToItsEnd() {
         auto chat = newChat();
         rk::ChatContext& ctx = *chat->context();
-        ctx.steerPending = 1;
         rk::SubagentSpec spec;
         spec.task = "say:still working";
-        spec.yieldsToUser = true;
         rk::SubagentOutcome out;
         std::atomic<bool> done{false};
         std::thread t([&] {
             out = rk::runSubagent(ctx, spec, std::make_shared<rk::CancelToken>());
             done = true;
         });
-        QVERIFY(rktest::waitFor([&] { return done.load(); }, 10000));
-        t.join();
-        QCOMPARE(out.status, QStringLiteral("interrupted"));
-        // a mode's subagent keeps going
-        spec.yieldsToUser = false;
-        done = false;
-        std::thread t2([&] {
-            out = rk::runSubagent(ctx, spec, std::make_shared<rk::CancelToken>());
-            done = true;
-        });
         QVERIFY(rktest::waitFor([&] { return done.load(); }, 30000));
-        t2.join();
+        t.join();
         QCOMPARE(out.status, QStringLiteral("completed"));
-        ctx.steerPending = 0;
     }
 
     // a subagent's transcript carries its own state (its model, effort and context use, for its chat's footer): at

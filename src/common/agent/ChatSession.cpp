@@ -584,9 +584,8 @@ void ChatSession::startNext() {
     else sendPrompt(next);
 }
 
-// The queue changed: the panel shows it, and long tools learn whether a typed message waits for the agent.
+// The queue changed: the panel shows it.
 void ChatSession::queueUpdated() {
-    ctx_->steerPending = int(steering_.size());
     Q_EMIT queueChanged(queued());
 }
 

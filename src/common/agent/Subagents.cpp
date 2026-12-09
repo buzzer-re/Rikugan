@@ -432,16 +432,12 @@ SubagentOutcome runSubagent(ChatContext& parent, const SubagentSpec& spec, const
     QString sessionFile;
     {
         std::unique_lock<std::mutex> lk(run->mu);
-        // a cancel ends the run whenever it comes: while the session opens, before or during the prompt
-        auto userWrote = [&] { return spec.yieldsToUser && parent.steerPending.load() > 0; };
-        while (!run->done && !(token && token->cancelled()) && !userWrote()) run->cv.wait_for(lk, std::chrono::milliseconds(100));
+        // a cancel ends the run whenever it comes: while the session opens, before or during the prompt. What the
+        // user types in the parent chat meanwhile waits for the parent's agent; only its own chat steers the subagent
+        while (!run->done && !(token && token->cancelled())) run->cv.wait_for(lk, std::chrono::milliseconds(100));
         if (run->done) {
             result = run->result;
             sessionFile = run->sessionFile;
-        } else if (userWrote()) {
-            // what it has so far goes back with the call; the chat's agent reads the user's message next
-            result.status = QStringLiteral("interrupted");
-            if (const auto info = SubagentRegistry::instance().get(id)) result.lastText = info->recentOutput.join(QStringLiteral("\n\n"));
         } else {
             result.status = QStringLiteral("aborted");
         }
@@ -459,7 +455,7 @@ SubagentOutcome runSubagent(ChatContext& parent, const SubagentSpec& spec, const
     if (watch->overLimit && out.status == QLatin1String("aborted")) out.status = QStringLiteral("completed");
     const bool cancelled = (token && token->cancelled()) || watch->stopped;
     SubagentRegistry::instance().update(id, [&](SubagentInfo& i) {
-        i.status = cancelled || out.status == QLatin1String("interrupted") ? SubagentStatus::Cancelled
+        i.status = cancelled                                       ? SubagentStatus::Cancelled
                    : out.status == QLatin1String("error")          ? SubagentStatus::Failed
                                                                    : SubagentStatus::Completed;
         i.completedAt = QDateTime::currentMSecsSinceEpoch();

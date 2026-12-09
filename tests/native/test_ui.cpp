@@ -21,6 +21,7 @@
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QAbstractButton>
+#include <QApplication>
 #include <QtTest>
 
 #include "FakeHost.h"
@@ -620,8 +621,9 @@ private Q_SLOTS:
         rk::RoomStore::instance().setRoot({});
     }
 
-    // a subagent's conversation opens like a chat (its run so far, then live), the switcher lists it under its chat,
-    // the footer shows the subagent's own model, effort and context use (not the chat's), and Back returns to that chat
+    // a subagent's conversation opens like a chat (its run so far, then live), the switcher lists it under its chat
+    // while it runs, the footer shows the subagent's own model, effort and context use (not the chat's), and Back
+    // returns to that chat
     void subagentOpensLikeAChat() {
         rk::PanelCore panel;
         // the panel's own model list refreshes (built, database set): each one re-syncs the footer when it comes back
@@ -668,12 +670,21 @@ private Q_SLOTS:
         QCOMPARE(statusLine->activity().thinking, QStringLiteral("low"));
         QVERIFY(modelButton->text().contains("low"));
 
-        clickTool(&panel, "Switch chat");
-        bool listed = false;
-        for (PaletteList* l : panel.findChildren<PaletteList*>())
-            if (l->isVisibleTo(&panel))
-                for (const PaletteEntry& e : l->entries()) listed |= e.key == "agent:" + id && e.title.contains("Recon");
-        QVERIFY(listed);
+        // whether the open switcher lists the subagent; the switcher must show (its parent chat's row is there)
+        auto switcherLists = [&] {
+            clickTool(&panel, "Switch chat");
+            bool listed = false, open = false;
+            for (PaletteList* l : panel.findChildren<PaletteList*>())
+                if (l->isVisibleTo(&panel))
+                    for (const PaletteEntry& e : l->entries()) {
+                        listed |= e.key == "agent:" + id && e.title.contains("Recon");
+                        open |= e.key == parent;
+                    }
+            if (QWidget* f = QApplication::focusWidget()) QTest::keyClick(f, Qt::Key_Escape);
+            if (!open) QTest::qFail("the chat switcher did not open", __FILE__, __LINE__);
+            return listed;
+        };
+        QVERIFY(switcherLists());
 
         QPushButton* back = nullptr;
         for (QPushButton* b : panel.findChildren<QPushButton*>())
@@ -683,7 +694,9 @@ private Q_SLOTS:
         QCOMPARE(shown(&panel)->chat()->chatId(), parent);
         QVERIFY(statusLine->activity().model != QLatin1String("modemock/m1"));  // the chat's footer again
         QVERIFY(!modelButton->toolTip().contains("subagent"));
+        // finished, it leaves the switcher (the Agents panel still lists it)
         reg.update(id, [](rk::SubagentInfo& i) { i.status = rk::SubagentStatus::Completed; });
+        QVERIFY(!switcherLists());
         reg.removeFinished();
     }
 

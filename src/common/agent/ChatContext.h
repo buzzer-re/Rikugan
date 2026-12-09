@@ -96,9 +96,6 @@ struct ChatContext {
 
     // Subagent depth: spawn_subagent is not offered to depth >= 1.
     int depth = 0;
-    // Messages the user typed while the agent works, not taken by it yet (ChatSession keeps it current). A long
-    // Rikugan tool (a subagent run) ends early when one comes, so the agent reads it at its next step.
-    std::atomic<int> steerPending{0};
     // set by the mode driver while /explore, /modify or /research run (shared with their subagents)
     std::shared_ptr<class ModeState> mode;
     // the tool call that spawned this subagent context (Agents tab), empty for chats

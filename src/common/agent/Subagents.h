@@ -111,15 +111,12 @@ struct SubagentSpec {
     bool silent = false;       // only approvals and questions reach the parent chat
     // ask_database: work on this database (its host tools, read-only) instead of the parent's
     std::shared_ptr<DbContext> database;
-    // a tool call of the chat (spawn_subagent, ask_database): a message the user types meanwhile ends it early,
-    // returning what the agent has so far, so the chat's agent reads the message next
-    bool yieldsToUser = false;
     QString model;              // empty: the configured chat model
     bool hostToolsOnly = false; // the host's tools only: no omc built-ins (files, shell, web)
 };
 
 struct SubagentOutcome {
-    QString status;  // completed | aborted | error | interrupted (yieldsToUser: the user sent a message)
+    QString status;  // completed | aborted | error
     QString text;    // final assistant text
     QString error;
     QString id;

@@ -273,6 +273,24 @@ private Q_SLOTS:
             QVERIFY2(r.status != QLatin1String("running") || r.id == liveId, qPrintable(r.task));
     }
 
+    // the activity strip's agents chip counts what the Agents panel lists: Clear finished takes them off it too
+    void clearedAgentsLeaveTheStrip() {
+        rk::SubagentInfo info;
+        info.name = "done mapping";
+        info.task = "map the callers";
+        info.status = rk::SubagentStatus::Completed;
+        const QString id = rk::SubagentRegistry::instance().add(info);
+        TranscriptModel m;
+        m.setBusy(true);
+        m.applyFrame(toolStart("s1", "spawn_subagent", {{"task", "map the callers"}}));
+        m.applyFrame(toolEnd("s1", "mapped", false, QJsonObject{{"subagentId", id}}));
+        m.setBusy(false);
+        QCOMPARE(m.activity().agents.size(), 1);
+        rk::SubagentRegistry::instance().removeFinished();
+        QTRY_VERIFY_WITH_TIMEOUT(m.activity().agents.isEmpty(), 2000);
+        QCOMPARE(m.at(firstRow(m, ItemKind::Task)).agents.size(), 1);  // the chat's own task card keeps its row
+    }
+
     void btwAnswerStreamsIntoOneRow() {
         TranscriptModel m;
         m.applyFrame(QJsonObject{{"type", "btw_delta"}, {"recordId", "b1"}, {"delta", "It is "}});

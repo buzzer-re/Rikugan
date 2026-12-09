@@ -871,9 +871,11 @@ struct PanelCore::Impl {
             else if (s->busy()) e.hint = s->queued().isEmpty() ? QObject::tr("\u25CF running") : QObject::tr("queued %1").arg(s->queued().size());
             else if (c.model->activity().lastOutcome == QLatin1String("error")) e.hint = QObject::tr("error");
             entries << e;
-            // its agents under it, the ones working on other databases too
+            // its agents under it that are working (the ones on other databases too), and the one shown now; finished
+            // ones stay in the Agents panel
             for (const SubagentInfo& a : SubagentRegistry::instance().all()) {
-                if (a.chatId != s->chatId()) continue;
+                const bool working = a.status == SubagentStatus::Running || a.status == SubagentStatus::Pending;
+                if (a.chatId != s->chatId() || (!working && a.id != agentId)) continue;
                 PaletteEntry child;
                 child.key = QStringLiteral("agent:") + a.id;
                 child.section = e.section;
