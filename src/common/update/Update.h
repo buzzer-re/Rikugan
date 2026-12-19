@@ -32,6 +32,7 @@ struct Release {
     QUrl page;         // .../releases/tag/v2.0.1
     QUrl package;      // .../releases/download/v2.0.1/rikugan-2.0.1-<package>.tar.gz (.zip on Windows)
     QUrl checksum;     // package + ".sha256"
+    QUrl notes;        // .../releases/download/v2.0.1/rikugan-2.0.1-notes.md (what's new, shown by the What's new window)
 };
 
 // What this build is: its version, and the release package it was built as ("" when it was not: a developer's

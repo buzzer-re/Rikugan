@@ -18,8 +18,9 @@ Hosts: IDA Pro 9.2 or later (built against the 9.3 SDK), Binary Ninja (built aga
 ```
 CMakeLists.txt            one host per build tree: RIKUGAN_HOST = binja | ida | none (tests)
 cmake/                    omc.cmake (libomc: prelink on Linux/macOS, build_omc.sh; DLL + import library on Windows,
-                          build_omc_win.cmake), embed.cmake (skills/ + prompts/ -> plugin bytes), host_stubs.cmake +
-                          host_stubs.py (RIKUGAN_SDK_ONLY: stand-ins for the hosts' libraries, no host installed)
+                          build_omc_win.cmake), embed.cmake (skills/ + prompts/ + this version's release notes ->
+                          plugin bytes), host_stubs.cmake + host_stubs.py (RIKUGAN_SDK_ONLY: stand-ins for the hosts'
+                          libraries, no host installed)
 mk/omc-vars.mk            asks omc's Makefile for its library objects and link flags
 third_party/              binaryninja-api (pinned to BN's api_REVISION), ida-sdk (v9.3.0-sdk.3) — git submodules
 tools/                    fetch_qt.sh / fetch_qt.ps1 (official Qt headers/tools matching each host: 6.11.1 BN, 6.8.2
@@ -49,14 +50,16 @@ src/common/
   security/               Sanitize (injection markers, IOC redaction)
   config/                 RikuganConfig (~/.rikugan/config.json), Profile, Paths, ConnectionTest (a custom connection's
                           "Test connection")
-  update/                 Update (find, download, check and swap in a release package), Updater (daily check, offer)
+  update/                 Update (find, download, check and swap in a release package), Updater (daily check, offer),
+                          WhatsNew (which release notes pop up, once each)
   ui/                     PanelCore, Theme (colours from the host palette), Syntax, WelcomeView;
                           transcript/ (TranscriptModel reducer, TranscriptView + delegate, Cards);
                           console/ (ConsoleHeader, ActivityStrip, Composer, Palette, ModelPicker, StatusLine,
                           AgentsPanel, LoginSheet, GetStarted, HostMcpBar, ChatManager); tools/ (bulk renamer page);
                           findings/ (the Findings page), artifacts/ (the Artifacts page) and rooms/ (the Rooms page and
                           its chat picker), opened by the header's page buttons; settings/; ChatHub (every live chat,
-                          outside the panels; reopens a chat for a room message)
+                          outside the panels; reopens a chat for a room message); changelog/ (the What's new window and
+                          its Markdown view with pictures)
   util/                   Files, Env (environment shared with libomc, home folder), Log, Embedded, CrashGuard,
                           ModuleLifetime, ModulePath (the plugin's own file), SystemTool (the OS's curl and tar)
 src/binja/                Plugin.cpp (sidebar, notifications, commands), host/ (BnHost, Python, BnHostMcp, FullWindow), tools/
@@ -242,6 +245,15 @@ gives the front back to the chat (IDA: `jump_to` moves the view without activati
   tar, required to hold this plugin's file with the release's version marker, then swapped in all-or-nothing
   (Windows renames the loaded DLL aside and deletes it at the next start). `RIKUGAN_UPDATE_URL` points it at another
   releases page.
+- What's new (`ui/changelog/ChangelogWindow.h`, `update/WhatsNew.h`): a window over the host's main window with a
+  release's Markdown notes, pictures and animated GIFs included. It pops up by itself once per version, once the main
+  window shows with no dialog over it: the running version's notes (`docs/releases/v<version>.md`, compiled in) the
+  first time it starts after another version (`notesSeen` in `update.json`; with no record, only when `~/.rikugan`
+  already existed, so a first install shows none), and a newer release's notes, with Update and Later, the first time
+  the updater offers it (`notesOffered`; the release asset `rikugan-<version>-notes.md`, which `release.yml` uploads).
+  Ctrl+K › What's new and the update line's Release notes open it too. Pictures are fetched only from http(s)
+  addresses, with the system's curl, into `~/.rikugan/cache/notes/`; notes never read local files and raw HTML is not
+  rendered.
 
 ## How to Add a Tool
 
@@ -437,8 +449,9 @@ Rikugan processes adversarial binaries. Their strings, names and code reach the 
 in a temporary home: the omc bridge, the chat core with a fake host (host tools, exclusivity, cancellation, undo,
 artifacts, transcript replay, omc's chat titles), permissions, commands, logins, sanitization, modes, the findings
 notebook and its verifier, the bulk renamer, settings, the theme, the transcript reducer, the updater (against a local
-release server) and the UI (offscreen: cards, permissions, chat switcher). Mode and verifier prompts wrap the text a
-test controls, so those tests use `ScriptedMock.h` (model `modemock/m1`), which reads scripts anywhere in the message.
+release server), the What's new window's notes and pictures (against a local web server) and the UI (offscreen: cards,
+permissions, chat switcher). Mode and verifier prompts wrap the text a test controls, so those tests use
+`ScriptedMock.h` (model `modemock/m1`), which reads scripts anywhere in the message.
 `RK_TEST_CLASS=NotebookTest,ModesTest build/none/tests/native/rikugan_tests` runs only those classes.
 `build/ida/rikugan_ida_tooltest` runs every IDA tool on a real database through idalib (`/bin/ls`; Windows
 `notepad.exe` with IDA's folder on `PATH`). `tests/skills/verify_idapython.py` (idalib) and

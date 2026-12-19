@@ -155,6 +155,8 @@ private Q_SLOTS:
         QCOMPARE(r->package.toString(),
                  QStringLiteral("https://github.com/buzzer-re/Rikugan/releases/download/v2.1.0/rikugan-2.1.0-ida-windows-x86_64.zip"));
         QCOMPARE(r->checksum.toString(), r->package.toString() + QStringLiteral(".sha256"));
+        QCOMPARE(r->notes.toString(),
+                 QStringLiteral("https://github.com/buzzer-re/Rikugan/releases/download/v2.1.0/rikugan-2.1.0-notes.md"));
         // no release published yet lands on the list; another site, http or a query are not GitHub's answer
         for (const char* landed : {"https://github.com/buzzer-re/Rikugan/releases", "https://evil.example/buzzer-re/Rikugan/releases/tag/v9.0.0",
                                    "http://github.com/buzzer-re/Rikugan/releases/tag/v9.0.0",

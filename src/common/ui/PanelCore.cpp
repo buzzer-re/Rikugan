@@ -41,6 +41,7 @@
 #include "common/ui/ChatHub.h"
 #include "common/ui/Theme.h"
 #include "common/ui/WelcomeView.h"
+#include "common/ui/changelog/ChangelogWindow.h"
 #include "common/ui/console/ActivityStrip.h"
 #include "common/ui/console/AgentsPanel.h"
 #include "common/ui/console/Composer.h"
@@ -932,6 +933,7 @@ struct PanelCore::Impl {
         if (irc::enabled()) action(QStringLiteral("rooms"), QStringLiteral("#"), QObject::tr("Rooms"));
         action(QStringLiteral("settings"), QStringLiteral("\u2638"), QObject::tr("Settings"));
         action(QStringLiteral("update"), QStringLiteral("\u21BB"), QObject::tr("Check for updates"));
+        action(QStringLiteral("whatsnew"), QStringLiteral("\u2726"), QObject::tr("What's new in Rikugan"));
         for (const CommandInfo& ci : CommandRouter::catalog(scratch())) {
             PaletteEntry e;
             e.key = QStringLiteral("c:") + ci.name;
@@ -980,6 +982,7 @@ struct PanelCore::Impl {
         else if (a == QLatin1String("rooms") && irc::enabled()) togglePage(kRoomsPage);
         else if (a == QLatin1String("settings")) q->openSettings();
         else if (a == QLatin1String("update")) update::Updater::instance().check(true);
+        else if (a == QLatin1String("whatsnew")) ChangelogWindow::showInstalled(q);
     }
 
     // ---- theme ----

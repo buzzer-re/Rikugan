@@ -1,12 +1,12 @@
 #include "common/ui/console/UpdateBar.h"
 
-#include <QDesktopServices>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QVBoxLayout>
 
 #include "common/ui/Theme.h"
+#include "common/ui/changelog/ChangelogWindow.h"
 #include "common/update/Updater.h"
 
 namespace rk::ui {
@@ -39,7 +39,7 @@ UpdateBar::UpdateBar(QWidget* parent) : QFrame(parent) {
     col->addLayout(row);
     Updater& u = Updater::instance();
     connect(primary_, &QPushButton::clicked, &u, &Updater::installAvailable);
-    connect(notes_, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(Updater::instance().release().page); });
+    connect(notes_, &QPushButton::clicked, this, [this] { ChangelogWindow::showRelease(Updater::instance().release(), this); });
     connect(secondary_, &QPushButton::clicked, this, [] {
         Updater& u = Updater::instance();
         if (u.state() == Updater::State::Available) u.later();

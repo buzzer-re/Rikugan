@@ -21,7 +21,9 @@
 #include "common/tools/ToolDispatcher.h"
 #include "common/ui/ChatHub.h"
 #include "common/ui/PanelCore.h"
+#include "common/ui/changelog/ChangelogWindow.h"
 #include "common/update/Updater.h"
+#include "common/update/WhatsNew.h"
 #include "common/util/CrashGuard.h"
 #include "common/util/Log.h"
 #include "common/util/ModuleLifetime.h"
@@ -103,6 +105,8 @@ struct RikuganPlugmod : public plugmod_t, public event_listener_t {
     IdbListener idbListener;
 
     RikuganPlugmod() {
+        // before anything writes to ~/.rikugan: whether this version's notes pop up (a first install shows none)
+        const bool notesDue = rk::update::takeInstalledNotes();
         rk::setLogSink([](const QString& m) { msg("%s\n", m.toUtf8().constData()); });
         rk::AgentHome::prepare();
         installCrashGuard();
@@ -114,6 +118,8 @@ struct RikuganPlugmod : public plugmod_t, public event_listener_t {
         if (idb && *idb) openDatabase();
         // a newer release, once a day (Settings > Behavior > Check for updates); release packages only
         rk::update::Updater::instance().start();
+        // What's new: this version's notes after an update, a newer release's when it is first offered
+        rk::ui::ChangelogWindow::startAtLaunch(notesDue);
         msg("Rikugan loaded (libomc %s)\n", omc_version());
     }
 

@@ -1,7 +1,7 @@
 #pragma once
-// The panel's line about Rikugan's updates (update/Updater.h): a newer release offered (Update, Release notes, Later),
-// what an update is doing, that it needs a restart of the host, or why it failed. Every panel shows the same state.
-// UI thread.
+// The panel's line about Rikugan's updates (update/Updater.h): a newer release offered (Update, Release notes: the What's
+// new window, Later), what an update is doing, that it needs a restart of the host, or why it failed. Every panel shows
+// the same state. UI thread.
 #include <QFrame>
 
 QT_FORWARD_DECLARE_CLASS(QLabel)

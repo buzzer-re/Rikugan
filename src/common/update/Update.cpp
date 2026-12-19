@@ -168,6 +168,8 @@ std::optional<Release> releaseFromLanding(const QUrl& landed, const QUrl& releas
     r.package = dl;
     dl.setPath(dl.path() + QStringLiteral(".sha256"));
     r.checksum = dl;
+    dl.setPath(releases.path() + QStringLiteral("/download/%1/rikugan-%2-notes.md").arg(tag, r.version));
+    r.notes = dl;
     return r;
 }
 

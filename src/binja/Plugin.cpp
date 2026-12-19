@@ -39,7 +39,9 @@
 #include "common/ui/ChatHub.h"
 #include "common/ui/PanelCore.h"
 #include "common/ui/Theme.h"
+#include "common/ui/changelog/ChangelogWindow.h"
 #include "common/update/Updater.h"
+#include "common/update/WhatsNew.h"
 #include "common/util/ModuleLifetime.h"
 #include "common/util/CrashGuard.h"
 #include "common/util/Log.h"
@@ -418,6 +420,8 @@ BINARYNINJAPLUGIN bool CorePluginInit() {
 }
 
 BINARYNINJAPLUGIN bool UIPluginInit() {
+    // before anything writes to ~/.rikugan: whether this version's notes pop up (a first install shows none)
+    const bool notesDue = rk::update::takeInstalledNotes();
     rk::setLogSink([](const QString& m) { LogInfo("%s", m.toUtf8().constData()); });
     if (QString error; !rk::loadOmcLibrary(&error)) {
         LogError("Rikugan: %s", error.toUtf8().constData());
@@ -493,6 +497,8 @@ BINARYNINJAPLUGIN bool UIPluginInit() {
     g_started = true;
     // a newer release, once a day (Settings > Behavior > Check for updates); release packages only
     rk::update::Updater::instance().start();
+    // What's new: this version's notes after an update, a newer release's when it is first offered
+    rk::ui::ChangelogWindow::startAtLaunch(notesDue);
     LogInfo("Rikugan loaded (libomc %s)", omc_version());
     return true;
 }
