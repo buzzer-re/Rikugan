@@ -1,7 +1,8 @@
 # Release: pushing a tag v<version> (CMakeLists.txt and ida-plugin.json must say the same version) publishes a GitHub
 # release with both plugins for every platform: rikugan-<version>-<ida|binja>-<linux|macos|windows>-<arch>.tar.gz/.zip,
 # each with its .sha256, and SHA256SUMS over all of them. install.sh / install.ps1 and Rikugan's own updater install from
-# these assets.
+# these assets. rikugan-<version>-notes.md (docs/releases/v<version>.md) is what the What's new window of an older
+# Rikugan shows when it offers this release.
 # The release stays a draft until every asset is uploaded.
 #
 # Run it by hand (Actions > Release > Run workflow) for a dry run: the same builds, uploaded to a draft named
@@ -72,6 +73,10 @@ jobs:
           else
             gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Rikugan v$v (dry run, deleted when the run ends)" \
               --notes-file notes.md
+          fi
+          if [ -f "docs/releases/v$v.md" ]; then
+            cp "docs/releases/v$v.md" "rikugan-$v-notes.md"
+            gh release upload "$TAG" "rikugan-$v-notes.md"
           fi
 
   unix:
