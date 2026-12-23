@@ -698,16 +698,17 @@ private Q_SLOTS:
         sender->cache = &a->cache;
         makeRoom("notes", {rk::irc::memberOf(*sender), member(b, listener)});
         sender->runDepth = rk::irc::kMaxWakeDepth;
-        rk::irc::outgoing(sender, {}, QJsonObject{{"id", "irc-n"}, {"to", "#notes"}, {"body", "the key is 0x40a000"}});
+        rk::irc::outgoing(sender, {}, QJsonObject{{"id", "irc-n"}, {"to", "#notes"}, {"body", "say:the key is 0x40a000"}});
         QVERIFY(rktest::waitFor([] { return rk::RoomStore::instance().messages("notes", 0).size() == 1; }, 10000));
         QTest::qWait(500);
         QCOMPARE(listener.w->busyOn, 1);
         runIn(*listener, *listener.w, "say:my own work");
-        QVERIFY2(rktest::waitFor([&] { return listener.w->rooms.join('\n').contains("the key is 0x40a000"); }, 30000),
-                 qPrintable(listener.w->rooms.join('\n')));
+        QVERIFY2(said(*listener.w, "the key is 0x40a000"), qPrintable(listener.w->messages.join('\n')));
+        QCOMPARE(listener.w->rooms.join('\n').count("the key is 0x40a000"), 1);
         const rk::RoomMember m = member(b, listener);
         QCOMPARE(rk::RoomStore::instance().unreadCount("notes", *rk::RoomStore::instance().room("notes")->member(m.db, m.chat)), 0);
         QVERIFY(rktest::waitFor([&] { return !listener->busy(); }, 30000));
+        QCOMPARE(listener.w->busyOn, 2);  // the post joined the user's run; it did not wake a separate one
     }
 
     // A post that mentions members wakes only them; the others get it at their next run.
@@ -755,7 +756,13 @@ private Q_SLOTS:
         // the helper got it directly, once
         QVERIFY(rktest::waitFor([&] { return said(*helper.w, "helping now"); }, 60000));
         QVERIFY(rktest::waitFor([&] { return !asker->busy() && !helper->busy(); }, 30000));
-        QCOMPARE(helper.w->rooms.join('\n').count("helping now"), 1);
+        int received = 0;
+        for (const QString& row : std::as_const(helper.w->rooms)) {
+            const QJsonObject card = QJsonDocument::fromJson(row.toUtf8()).object();
+            if (card.value("direction") == QLatin1String("in") && card.value("peer") == ma.name &&
+                card.value("room").toString().isEmpty() && card.value("body") == QLatin1String("say:helping now")) ++received;
+        }
+        QCOMPARE(received, 1);
         // nobody else is given a direct message from the room: the bystander waits for the user's post only
         const rk::RoomInfo info = *rk::RoomStore::instance().room("duo");
         QCOMPARE(rk::RoomStore::instance().unreadCount("duo", *info.member(mb.db, mb.chat)), 1);

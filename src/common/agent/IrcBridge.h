@@ -75,6 +75,12 @@ bool removeFromRoom(const QString& room, const QString& db, const QString& chat,
 // of its own. A chat that is idle is woken by them unless `mayWake` is false (then they wait for its next run). Called
 // when its session opens, when a run of it starts and when a room it is in gets a post. Any thread.
 void deliverUnread(const std::shared_ptr<ChatContext>& chat, bool mayWake);
+// A normal prompt's room backlog: prepare and finish on its worker, send only the prepared frames from agent_start.
+// No marks move if omc refuses the prompt or runs a command without invoking the agent.
+struct PreparedUnread;
+std::shared_ptr<PreparedUnread> prepareUnread(ChatContext& chat);
+void sendPrepared(PreparedUnread& prepared, OmcSession& session);
+void finishPrepared(const std::shared_ptr<ChatContext>& chat, const std::shared_ptr<PreparedUnread>& prepared);
 // The chats that take messages: a top-level chat whose bridged session opened (ChatSession), until it closes.
 void attach(const std::shared_ptr<ChatContext>& chat);
 void detach(const ChatContext* chat);

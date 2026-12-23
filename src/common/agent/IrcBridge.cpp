@@ -1,6 +1,7 @@
 #include "common/agent/IrcBridge.h"
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <set>
 #include <mutex>
@@ -27,6 +28,19 @@
 #include "common/util/ModuleLifetime.h"
 
 namespace rk {
+
+struct irc::PreparedUnread {
+    struct Delivery {
+        RoomInfo room;
+        QList<RoomMessage> unread;
+        qsizetype first;
+        int hop;
+        QJsonObject frame;
+    };
+    QList<Delivery> deliveries;
+    std::atomic<bool> sent{false};
+    bool wakeAfter = false;  // under pumpMutex: a concurrent wake-capable pump found this snapshot reserved
+};
 
 namespace {
 
@@ -203,10 +217,13 @@ QString freshHandle() {
 
 // ---- delivery ----
 
-// A message into a chat's session, as omc delivers a peer's: a busy chat reads it at its next step, an idle one is
-// woken, and that run is one deeper than the run that sent it (`hop`, ChatContext::runDepth). A session that is still
-// opening takes it once omc has it.
-bool deliver(ChatContext& to, const QString& from, const QString& body, bool broadcast, int hop, bool progress = false) {
+QJsonObject deliveryFrame(const QString& from, const QString& body, bool broadcast, bool progress = false) {
+    return {{"type", "irc_deliver"}, {"from", from}, {"body", body}, {"broadcast", broadcast}, {"progress", progress}};
+}
+
+// A busy chat reads the message at its next step. An idle chat wakes, and that run is one deeper than the run that
+// sent it (`hop`, ChatContext::runDepth). A session that is still opening takes it once omc has it.
+bool deliver(ChatContext& to, const QJsonObject& frame, int hop) {
     const std::shared_ptr<OmcSession> s = to.session.lock();
     if (!s || s->closed()) return false;
     if (!to.running) to.waking = true;  // its run starts soon: the live-session limit leaves it open
@@ -214,10 +231,13 @@ bool deliver(ChatContext& to, const QString& from, const QString& body, bool bro
     // the current one before it reads this, and start another for it); a prompt starts at 0 again
     for (int d = to.nextDepth.load(); d < hop + 1 && !to.nextDepth.compare_exchange_weak(d, hop + 1);) {
     }
-    const QJsonObject frame{{"type", "irc_deliver"}, {"from", from}, {"body", body}, {"broadcast", broadcast}, {"progress", progress}};
     if (s->isOpen()) s->sendControl(frame);
     else s->post([frame](OmcSession& o) { o.sendControl(frame); });
     return true;
+}
+
+bool deliver(ChatContext& to, const QString& from, const QString& body, bool broadcast, int hop, bool progress = false) {
+    return deliver(to, deliveryFrame(from, body, broadcast, progress), hop);
 }
 
 // Whether what `chat`'s run sends may wake an idle chat (the loop guard).
@@ -285,26 +305,18 @@ std::weak_ptr<ChatContext> senderOf(const RoomInfo& room, const RoomMessage& m) 
     return {};
 }
 
-// Gives `c` its unread room messages, oldest first, as messages from their senders, and moves its marks past what it
-// got. An idle chat is woken by them, unless `mayWake` is false: then they wait for its next run. One delivery at a
-// time in the process, so a message goes to a chat once. Any thread but the UI's (it reads the logs).
-void pump(const std::shared_ptr<ChatContext>& c, bool mayWake) {
-    std::lock_guard<std::mutex> one(pumpMutex());
-    if (!RikuganConfig::instance().roomsAutoAnswer) return;
-    if (const std::shared_ptr<OmcSession> s = c->session.lock(); !s || s->closed()) return;  // when it opens
+QString senderName(const RoomMessage& m) { return m.from == QLatin1String("you") ? QStringLiteral("user") : m.from; }
+
+// One frame per room: one wake at the depth of the deepest message. A batch comes from the room and names each sender.
+QList<irc::PreparedUnread::Delivery> collectUnread(ChatContext& c) {
+    QList<irc::PreparedUnread::Delivery> out;
     RoomStore& store = RoomStore::instance();
-    for (const RoomInfo& room : store.roomsWith(c->dbId, c->chatId)) {
-        const RoomMember* me = room.member(c->dbId, c->chatId);
-        const QList<RoomMessage> unread = store.unread(room.id, c->dbId, c->chatId);
+    for (RoomInfo& room : store.roomsWith(c.dbId, c.chatId)) {
+        const RoomMember* me = room.member(c.dbId, c.chatId);
+        QList<RoomMessage> unread = store.unread(room.id, c.dbId, c.chatId);
         if (!me || unread.isEmpty()) continue;
-        const bool idle = !c->running;
-        if (idle && !mayWake) continue;
-        if (c->handle().isEmpty()) c->setHandle(me->name);
-        // one delivery for what the room has for it: one wake and one run (omc may split separate deliveries over two
-        // runs), at the depth of the deepest message in it. One message comes from its sender; several come from the
-        // room, each line naming its sender
+        if (c.handle().isEmpty()) c.setHandle(me->name);
         const qsizetype first = std::max<qsizetype>(0, unread.size() - kBacklog);
-        auto senderName = [](const RoomMessage& m) { return m.from == QLatin1String("you") ? QStringLiteral("user") : m.from; };
         int hop = 0;
         for (const RoomMessage& m : unread) hop = std::max(hop, m.hop);
         QString from, body;
@@ -322,18 +334,59 @@ void pump(const std::shared_ptr<ChatContext>& c, bool mayWake) {
                 lines << QStringLiteral("[#%1] %2: %3").arg(room.id, senderName(unread[i]), clean(unread[i].body));
             body = lines.join(QStringLiteral("\n\n"));
         }
-        if (!deliver(*c, from, body, true, hop)) continue;  // closed meanwhile: they wait
-        for (qsizetype i = first; i < unread.size(); ++i) {
-            const RoomMessage& m = unread[i];
-            card(*c, "in", room.id, m.from, m.body);
-            const std::weak_ptr<ChatContext> poster = senderOf(room, m);  // takes the registry's lock itself
-            Registry& r = registry();
-            std::lock_guard<std::mutex> g(r.mu);
-            r.replies[{c.get(), senderName(m).toLower()}] = Registry::Pending{room.id, m.id, poster};
-            r.roomOf[c.get()] = room.id;
+        out.push_back({std::move(room), std::move(unread), first, hop, deliveryFrame(from, body, true)});
+    }
+    return out;
+}
+
+void recordDelivery(const ChatContext& c, const irc::PreparedUnread::Delivery& delivery) {
+    for (qsizetype i = delivery.first; i < delivery.unread.size(); ++i) {
+        const RoomMessage& m = delivery.unread[i];
+        card(c, "in", delivery.room.id, m.from, m.body);
+        const std::weak_ptr<ChatContext> poster = senderOf(delivery.room, m);  // takes the registry's lock itself
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        if (std::ranges::none_of(r.chats, [&](const auto& w) { return w.lock().get() == &c; })) continue;
+        r.replies[{&c, senderName(m).toLower()}] = Registry::Pending{delivery.room.id, m.id, poster};
+        r.roomOf[&c] = delivery.room.id;
+    }
+    RoomStore::instance().markDelivered(delivery.room.id, c.dbId, c.chatId, delivery.unread.last().ts);
+}
+
+using Reservations = std::map<const ChatContext*, std::shared_ptr<irc::PreparedUnread>>;
+Reservations& reservations() {
+    static auto* prepared = new Reservations;  // under pumpMutex
+    return *prepared;
+}
+
+// Workers commit prepared deliveries before another pump can read their cursor, or an outgoing reply needs routing.
+void commitPrepared(const ChatContext& c, irc::PreparedUnread& prepared) {
+    if (!prepared.sent.load(std::memory_order_acquire)) return;
+    for (const auto& delivery : std::as_const(prepared.deliveries)) recordDelivery(c, delivery);
+    prepared.deliveries.clear();
+}
+
+// Gives `c` its unread messages and moves its marks past what it got. One pump at a time so a message goes only once.
+void pump(const std::shared_ptr<ChatContext>& c, bool mayWake) {
+    std::lock_guard<std::mutex> one(pumpMutex());
+    if (!RikuganConfig::instance().roomsAutoAnswer) return;
+    if (const std::shared_ptr<OmcSession> s = c->session.lock(); !s || s->closed()) return;  // when it opens
+    if (const auto it = reservations().find(c.get()); it != reservations().end()) {
+        auto& prepared = *it->second;
+        if (!prepared.sent.load(std::memory_order_acquire)) {
+            prepared.wakeAfter |= mayWake;
+            return;
         }
-        store.markDelivered(room.id, c->dbId, c->chatId, unread.last().ts);
-        if (idle) setAnswering(c.get(), room.id, true);  // woken by the room: its run is the answer being written
+        commitPrepared(*c, prepared);
+        mayWake |= std::exchange(prepared.wakeAfter, false);
+    }
+    if (!c->running && !mayWake) return;
+    for (const auto& delivery : collectUnread(*c)) {
+        const bool idle = !c->running;
+        if (idle && !mayWake) break;
+        if (!deliver(*c, delivery.frame, delivery.hop)) break;  // closed meanwhile: they wait
+        recordDelivery(*c, delivery);
+        if (idle) setAnswering(c.get(), delivery.room.id, true);  // woken by the room: its run is the answer being written
     }
 }
 
@@ -779,6 +832,37 @@ void deliverUnread(const std::shared_ptr<ChatContext>& chat, bool mayWake) {
     });
 }
 
+std::shared_ptr<PreparedUnread> prepareUnread(ChatContext& chat) {
+    if (!chat.db || chat.depth != 0 || !enabled() || !RikuganConfig::instance().roomsAutoAnswer) return {};
+    std::lock_guard<std::mutex> one(pumpMutex());
+    auto deliveries = collectUnread(chat);
+    if (deliveries.isEmpty()) return {};
+    auto prepared = std::make_shared<PreparedUnread>();
+    prepared->deliveries = std::move(deliveries);
+    if (!reservations().emplace(&chat, prepared).second) return {};
+    return prepared;
+}
+
+void sendPrepared(PreparedUnread& prepared, OmcSession& session) {
+    // libomc dispatches this control inline. In agent_start the agent is already running, so a broadcast is a quiet
+    // aside for this run's next boundary, not a wake or a synthetic user-authored steering prompt.
+    if (session.closed()) return;
+    for (const auto& delivery : std::as_const(prepared.deliveries)) session.sendControl(delivery.frame);
+    prepared.sent.store(true, std::memory_order_release);
+}
+
+void finishPrepared(const std::shared_ptr<ChatContext>& chat, const std::shared_ptr<PreparedUnread>& prepared) {
+    if (!prepared) return;
+    bool wake = false;
+    {
+        std::lock_guard<std::mutex> one(pumpMutex());
+        commitPrepared(*chat, *prepared);
+        reservations().erase(chat.get());
+        wake = prepared->wakeAfter;
+    }
+    if (wake) pump(chat, true);
+}
+
 void attach(const std::shared_ptr<ChatContext>& chat) {
     {
         Registry& r = registry();
@@ -851,6 +935,10 @@ void outgoing(const std::shared_ptr<ChatContext>& chat, const std::weak_ptr<OmcS
         Routed r{false, QStringLiteral("Failed: no chat.")};
         std::vector<std::shared_ptr<ChatContext>> keep;
         if (chat && chat->db) {
+            {
+                std::lock_guard<std::mutex> one(pumpMutex());
+                if (const auto it = reservations().find(chat.get()); it != reservations().end()) commitPrepared(*chat, *it->second);
+            }
             const QString to = frame.value(QStringLiteral("to")).toString().trimmed();
             const QString body = frame.value(QStringLiteral("body")).toString();
             const bool progress = frame.value(QStringLiteral("progress")).toBool();

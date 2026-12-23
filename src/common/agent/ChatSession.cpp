@@ -373,13 +373,13 @@ void ChatSession::sendPrompt(const QString& text, const QJsonArray& givenImages,
     std::weak_ptr<EventQueue> wq = events_;
     std::shared_ptr<DbContext> db = db_;
     std::shared_ptr<ChatContext> ctx = ctx_;
-    session_->post([wq, db, ctx, text, images, attachments](OmcSession& s) {
+    session_->post([wq, db, ctx, listener = listener_, text, images, attachments](OmcSession& s) {
         // omc recognises its commands (/skill:x, /compact ...) only at the start of the text
         QString prefix;
         if (!text.startsWith(QLatin1Char('/')))
             prefix = expandMentions(*db, *ctx, text, nullptr) + stageAttachments(db->scratchDir(), attachments, ctx->profile) +
                      contextPrefix(*db, *ctx);
-        const OmcSession::PromptOutcome out = s.prompt(prefix + text, images);
+        const OmcSession::PromptOutcome out = listener->promptWithUnread(s, prefix + text, images);
         AuthSync::run();
         if (auto q = wq.lock())
             q->push(dump(QJsonObject{{"type", "rikugan_prompt_done"},
@@ -680,9 +680,9 @@ void ChatSession::drain() {
                 setBusy(false);
                 startNext();
             }
-            // a run of this chat started (the user's or omc's): room messages it has not had yet reach it at its next
-            // step (those a woken run could not wake it with, those posted while it was busy elsewhere)
-            if (type == QLatin1String("agent_start") && irc::enabled() && ctx_->depth == 0) irc::deliverUnread(ctx_, false);
+            // Mode jobs and omc-initiated runs do not use the normal prompt's prepared room deliveries.
+            if (type == QLatin1String("agent_start") && (omcRun_ || !jobDone_.empty()) && irc::enabled() && ctx_->depth == 0)
+                irc::deliverUnread(ctx_, false);
             // the context it uses now: after each turn, and as soon as a compaction ends (before the next turn)
             if ((type == QLatin1String("turn_end") || type == QLatin1String("auto_compaction_end") ||
                  type == QLatin1String("manual_compaction_end")) &&

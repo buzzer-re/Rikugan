@@ -11,6 +11,8 @@
 
 namespace rk {
 
+namespace irc { struct PreparedUnread; }
+
 class SessionListener : public OmcListener {
 public:
     using FrameFn = std::function<void(std::string_view type, const std::string& json)>;
@@ -18,6 +20,7 @@ public:
     SessionListener(std::shared_ptr<ChatContext> ctx, FrameFn onFrame);
     void setSession(const std::shared_ptr<OmcSession>& s);
     void setFrameFn(FrameFn fn);
+    OmcSession::PromptOutcome promptWithUnread(OmcSession& session, const QString& text, const QJsonArray& images);
 
     void onFrame(std::string_view type, const std::string& json) override;
     void onHostToolCall(const QJsonObject& call) override;
@@ -32,6 +35,7 @@ private:
     std::mutex mu_;
     FrameFn frame_;
     std::weak_ptr<OmcSession> session_;
+    std::shared_ptr<irc::PreparedUnread> preparedUnread_;
 };
 
 }  // namespace rk

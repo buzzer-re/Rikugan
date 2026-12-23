@@ -25,6 +25,23 @@ void SessionListener::setFrameFn(FrameFn fn) {
     frame_ = std::move(fn);
 }
 
+OmcSession::PromptOutcome SessionListener::promptWithUnread(OmcSession& session, const QString& text, const QJsonArray& images) {
+    auto prepared = !session.closed() && session.isOpen() ? irc::prepareUnread(*ctx_) : nullptr;
+    if (prepared) {
+        std::lock_guard<std::mutex> g(mu_);
+        preparedUnread_ = prepared;
+    }
+    auto outcome = session.prompt(text, images);
+    if (prepared) {
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            preparedUnread_.reset();
+        }
+        irc::finishPrepared(ctx_, prepared);
+    }
+    return outcome;
+}
+
 void SessionListener::onFrame(std::string_view type, const std::string& json) {
     // disk / shell tool approvals are answered from the chat's grants or become a permission card; they never
     // reach the frame callback (the generic dialog card is for other omc dialogs)
@@ -55,14 +72,17 @@ void SessionListener::onFrame(std::string_view type, const std::string& json) {
     // a run starts: how deep it is in a chain of messages (a prompt of Rikugan's in flight: 0) is decided here, before
     // any of its tool calls can send a message, never later on the UI thread
     if (type == "agent_start" && ctx_) {
-        std::shared_ptr<OmcSession> s;
-        {
-            std::lock_guard<std::mutex> g(mu_);
-            s = session_.lock();
-        }
+        std::lock_guard<std::mutex> g(mu_);
+        const std::shared_ptr<OmcSession> s = session_.lock();
         const int woken = ctx_->nextDepth.exchange(0);
         ctx_->runDepth = s && s->busy() ? 0 : std::max(1, woken);
         ctx_->waking = false;
+        // No storage reads or delivery bookkeeping on omc's thread. The response to this quiet IRC command is
+        // handled by OmcSession itself; it does not reenter SessionListener.
+        if (s && preparedUnread_) {
+            irc::sendPrepared(*preparedUnread_, *s);
+            preparedUnread_.reset();
+        }
     }
     FrameFn fn;
     {
