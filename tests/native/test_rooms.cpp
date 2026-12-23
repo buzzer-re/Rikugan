@@ -886,7 +886,15 @@ private Q_SLOTS:
         one->closeSession();
         two->closeSession();
         QVERIFY(rk::irc::userPost("typing-closed", calls({QJsonArray{"slow_tool", QJsonObject{}}}), &error));
-        QVERIFY2(rktest::waitFor([&] { return typing("typing-closed") == both; }, 10000), qPrintable(typing("typing-closed").join(',')));
+        // each reopens and types while it works; they reopen one after the other, so their runs need not overlap
+        QStringList seen;
+        QVERIFY2(rktest::waitFor([&] {
+            for (const QString& h : typing("typing-closed"))
+                if (!seen.contains(h)) seen << h;
+            seen.sort(Qt::CaseInsensitive);
+            return seen == both;
+        }, 30000),
+                 qPrintable(seen.join(',')));
         QVERIFY(rktest::waitFor([&] { return typing("typing-closed").isEmpty(); }, 60000));
     }
 
