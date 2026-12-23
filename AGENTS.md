@@ -45,7 +45,8 @@ src/common/
                           database's findings), FindingVerifier (checks each new finding with a read-only agent),
                           ArtifactStore (a database's saved artifacts), ChangeNotifier (the stores' UI-thread signal),
                           Mentions (composer @-mentions), Attachments (files sent with a message), Rooms (the rooms'
-                          members and logs), IrcBridge (messages and rooms between this process's chats, handles)
+                          members and logs), IrcBridge (messages and rooms between the chats, handles), Peers (the
+                          other Rikugan processes on this machine: presence, inbox)
   mcp/                    McpClient (streamable HTTP, for the host's own MCP server)
   security/               Sanitize (injection markers, IOC redaction)
   config/                 RikuganConfig (~/.rikugan/config.json), Profile, Paths, ConnectionTest (a custom connection's
@@ -234,6 +235,12 @@ gives the front back to the chat (IDA: `jump_to` moves the view without activati
   names only a file inside `items/`.
 - `~/.rikugan/rooms/<room>/` — a room's `room.json` (its member chats) and `messages.jsonl` (append-only, written
   under `.lock`, damaged lines skipped on read, posts cut at 16 KB). See Rooms below.
+- `~/.rikugan/peers/` — each running Rikugan's `<id>.json` (its presence), `<id>.lock` (held while it runs) and
+  `<id>.inbox/` (messages from the others). See Rooms below.
+- `extended_context` (on by default) is omc's `extendedContext`: a model with a long-context tier gets its largest
+  window (`claude-haiku-5-5` 1M instead of 100K, `gpt-6-astra` 1.05M instead of 272K). It is written into omc's
+  `config.yml` at start, and a change in Settings › Provider runs omc's `/extended-context on|off` on the service
+  session, which re-applies every model's window at once.
 - `~/.rikugan/logs/crash-log-<YYYYMMDD-HHMMSS>-<pid>.log` — crash logs (`util/CrashGuard.h`); a crash in Rikugan
   also saves `<database>.rikugan-recovered.<ext>` beside each open database. New threads call
   `crash::guardThread()` first.
@@ -285,20 +292,35 @@ registry.add(rk::ToolSpec{
 
 ## Rooms Between Chats
 
-Where one host process holds several databases (Binary Ninja's tabs: `databases::canOpenTab()`), a top-level chat's
-omc session is opened with `set_irc_bridge` (`OmcOptions::ircBridge`) and omc's `wait` tool: omc's own peer messaging,
-carried to the other chats. The model uses omc's addressing unchanged: `write agent://<handle>` messages one chat,
+Rooms join the chats of every Rikugan on the machine: the databases of Binary Ninja's tabs, and those of every other IDA
+and Binary Ninja that runs Rikugan (`irc::startPeers` at plugin init, `irc::enabled()`). A top-level chat's omc session
+is opened with `set_irc_bridge` (`OmcOptions::ircBridge`) and omc's `wait` tool: omc's own peer messaging, carried to
+the other chats. The model uses omc's addressing unchanged: `write agent://<handle>` messages one chat,
 `write agent://<database>` one chat of another database, `write agent://#<room>` posts in a room, `wait` collects
 answers; `list_rooms`, `read_room` and `create_room` read and make the rooms (prompt `prompts/system/rooms.md`, which
 names the chat's handle). A database's address is its file name, `-2`, `-3` ... when two open ones share it
 (`irc::databaseAddress`, also shown by `list_databases` and `list_rooms`).
 
+- Other processes (`agent/Peers.h`): each Rikugan publishes `~/.rikugan/peers/<id>.json` (its host, its open databases
+  with the time each opened, their used chats with handle, title, state `running|open|closed` and the rooms each answers
+  in), rewritten 150 ms after a change (a chat or database coming or going, a run starting or ending, a handle given,
+  typing changing). It holds an OS lock on `<id>.lock` for its lifetime (`ProcessLock`: `flock`, `LockFileEx`), which
+  the OS drops when it ends, crashes included: a presence whose lock nobody holds is a process that ended, and whoever
+  sees it removes its files (the others are read again on every change in the folder, when the invite list is built,
+  and when sending to one fails). A message for another process is a JSON file written atomically in its
+  `<id>.inbox/`; that process's `QFileSystemWatcher` notices it (no polling, no socket: IDA's Qt has no network
+  module). Kinds: `deliver` (give a member chat its unread room messages, waking it or not), `direct` (a message by
+  handle or database address, with the sender's signature, depth, the room it shows in), `room` (a room was written:
+  redraw it). Addresses are counted over every process's databases in the order they opened, so all agree on them.
+  `RoomStore` reads a room's newest timestamp under the room's lock, again whenever the log's size changed. A member
+  in another process shows its app on the Rooms page, in the invite list and in `list_rooms`; its chat opens only in
+  its own app.
 - Members are chats. A chat's handle (`ChatEntry::handle` in `chats.json`, also in its `ChatContext`) is an adjective and
-  an animal (`amber-fox`), given the first time it joins a room (`irc::memberOf`, UI thread: `ChatIndex` lives there;
-  routing threads reach it through `onMain`), unique among the chats of the open databases and the rooms' members
-  (`-2`, `-3` ... on a clash). `room.json` is `{id, created_at, created_by (a handle or "you"), members: [{name
-  (handle), db (database id), address, chat (chat id), title, delivered}], removed: ["<db>/<chat>"]}`. The user is in
-  every room and never listed.
+  an animal (`amber-fox`), given the first time it joins a room, or when its process publishes it to the others
+  (`irc::memberOf`, UI thread: `ChatIndex` lives there; routing threads reach it through `onMain`), unique among the
+  chats of the open databases (of every process) and the rooms' members (`-2`, `-3` ... on a clash). `room.json` is
+  `{id, created_at, created_by (a handle or "you"), members: [{name (handle), db (database id), address, chat (chat id),
+  title, delivered}], removed: ["<db>/<chat>"]}`. The user is in every room and never listed.
 - Rooms are made by the Rooms page (+ New room: a name and a checklist of every chat of every open database by
   database, `RoomInviteDialog`, nothing ticked at first, Select all / Select none; the members panel's Invite adds
   chats the same way, members ticked and fixed), by `create_room` (`invite`: chat
@@ -449,7 +471,8 @@ Rikugan processes adversarial binaries. Their strings, names and code reach the 
 in a temporary home: the omc bridge, the chat core with a fake host (host tools, exclusivity, cancellation, undo,
 artifacts, transcript replay, omc's chat titles), permissions, commands, logins, sanitization, modes, the findings
 notebook and its verifier, the bulk renamer, settings, the theme, the transcript reducer, the updater (against a local
-release server), the What's new window's notes and pictures (against a local web server) and the UI (offscreen: cards,
+release server), the What's new window's notes and pictures (against a local web server), rooms between two Rikugan
+processes (a second process of the test binary, `--peer-probe`, sharing the test home) and the UI (offscreen: cards,
 permissions, chat switcher). Mode and verifier prompts wrap the text a test controls, so those tests use
 `ScriptedMock.h` (model `modemock/m1`), which reads scripts anywhere in the message.
 `RK_TEST_CLASS=NotebookTest,ModesTest build/none/tests/native/rikugan_tests` runs only those classes.

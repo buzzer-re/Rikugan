@@ -90,11 +90,11 @@ Type `@` to bring part of the database along with a message. Pick what to bring 
 
 The expand button in the panel's header (in Binary Ninja, also Plugins → Rikugan → Open in Full Window) turns Rikugan into a full-window view, with the chat in a tab beside the disassembly and the chats of every open database listed at its right. The same button puts it back. In Binary Ninja, the sidebar's Open in pane puts the panel beside the disassembly.
 
-### Several databases (Binary Ninja)
+### Several databases and rooms
 
-Ask Rikugan to open another file and it opens it in a new tab once you agree. The agent can then read any open tab with its analysis tools, or hand a subagent the work there, to compare two builds or to look something up in a library. In the full-window view the chat list shows the chats of every tab, so you can move between them.
+In Binary Ninja, ask Rikugan to open another file and it opens it in a new tab once you agree. The agent can then read any open tab with its analysis tools, or hand a subagent the work there, to compare two builds or to look something up in a library. In the full-window view the chat list shows the chats of every tab, so you can move between them.
 
-The chats of the open tabs also talk to each other. Each chat in a room has a handle such as `amber-fox`. An agent asks another chat or another database a question, or posts in a shared room such as `#loader-family`, and every chat invited to the room receives it, those of its own tab too, and answers from its own binary. A chat that is closed opens again to take the message. Each message shows as a card in the chats it leaves and reaches. On the Rooms page you start a room and pick its chats, or invite them all, and you see every room as a conversation, with who is typing; you can post there yourself to ask every chat in the room at once.
+Chats also talk to each other, those of Binary Ninja's tabs and those of every other IDA and Binary Ninja running Rikugan on your computer. Each chat in a room has a handle such as `amber-fox`. An agent asks another chat or another database a question, or posts in a shared room such as `#loader-family`, and every chat invited to the room receives it, whichever app it is in, and answers from its own binary. A chat that is closed opens again to take the message. Each message shows as a card in the chats it leaves and reaches. On the Rooms page you start a room and pick its chats from every app, or invite them all, and you see every room as a conversation, with who is typing; you can post there yourself to ask every chat in the room at once.
 
 |![The Rooms page: dropper.exe and payload.dll answering in #loader-family, with payload.dll typing](docs/releases/v2.1.0/rooms.png)|
 |:--:|
