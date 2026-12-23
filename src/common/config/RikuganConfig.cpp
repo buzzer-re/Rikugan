@@ -57,6 +57,7 @@ RikuganConfig RikuganConfig::load() {
     boolean("use_omc_logins", c.useOmcLogins);
     boolean("use_external_logins", c.useExternalLogins);
     boolean("discover_local_models", c.discoverLocalModels);
+    boolean("extended_context", c.extendedContext);
     boolean("auto_allow_files", c.autoAllowFiles);
     boolean("auto_allow_commands", c.autoAllowCommands);
     boolean("approve_mutations", c.approveMutations);
@@ -112,6 +113,7 @@ bool RikuganConfig::save() const {
         {"use_omc_logins", c.useOmcLogins},
         {"use_external_logins", c.useExternalLogins},
         {"discover_local_models", c.discoverLocalModels},
+        {"extended_context", c.extendedContext},
         {"auto_allow_files", c.autoAllowFiles},
         {"auto_allow_commands", c.autoAllowCommands},
         {"approve_mutations", c.approveMutations},

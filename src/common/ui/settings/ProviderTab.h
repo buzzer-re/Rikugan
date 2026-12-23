@@ -102,6 +102,7 @@ private:
     QCheckBox* useOmcLogins_ = nullptr;
     QCheckBox* useExternal_ = nullptr;
     QCheckBox* discover_ = nullptr;
+    QCheckBox* extendedContext_ = nullptr;
 };
 
 }  // namespace rk
