@@ -107,7 +107,7 @@ BehaviorTab::BehaviorTab(const RikuganConfig& cfg, QWidget* parent) : QWidget(pa
                                     "a model run. Off, posts stay in the room. Direct messages to a chat or a database are "
                                     "always delivered."));
     form->addRow(roomsAutoAnswer_);
-    roomsAutoAnswer_->setVisible(irc::enabled());  // rooms need several databases in one host
+    roomsAutoAnswer_->setVisible(irc::enabled());  // rooms: Binary Ninja's tabs, and every Rikugan app on this machine
 
     filesystem_ = new QCheckBox(tr("Allow file access without asking (read, write, edit)"));
     filesystem_->setChecked(cfg.autoAllowFiles);

@@ -12,6 +12,7 @@
 
 #include "common/agent/Actions.h"
 #include "common/agent/DbContext.h"
+#include "common/agent/IrcBridge.h"
 #include "common/agent/Subagents.h"
 #include "common/config/Paths.h"
 #include "common/host/Host.h"
@@ -120,6 +121,8 @@ struct RikuganPlugmod : public plugmod_t, public event_listener_t {
         rk::update::Updater::instance().start();
         // What's new: this version's notes after an update, a newer release's when it is first offered
         rk::ui::ChangelogWindow::startAtLaunch(notesDue);
+        // rooms with the other Rikugan apps on this machine (another IDA, Binary Ninja)
+        rk::irc::startPeers(QStringLiteral("ida"));
         msg("Rikugan loaded (libomc %s)\n", omc_version());
     }
 
@@ -129,6 +132,7 @@ struct RikuganPlugmod : public plugmod_t, public event_listener_t {
         ::unhook_event_listener(HT_UI, this);
         ::unhook_event_listener(HT_IDB, &idbListener);
         rk::Host::closing = true;
+        rk::irc::stopPeers();  // the other Rikugan apps see this one gone, and nothing more arrives in its inbox
         if (panel) {
             panel->setDatabase(nullptr);
             delete panel.data();  // now, with its pending events; close_widget below may defer deleting the dock

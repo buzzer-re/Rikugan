@@ -32,6 +32,7 @@
 #include "common/agent/Actions.h"
 #include "common/agent/Databases.h"
 #include "common/agent/DbContext.h"
+#include "common/agent/IrcBridge.h"
 #include "common/config/Paths.h"
 #include "common/omc/AgentHome.h"
 #include "common/omc/OmcLibrary.h"
@@ -499,6 +500,8 @@ BINARYNINJAPLUGIN bool UIPluginInit() {
     rk::update::Updater::instance().start();
     // What's new: this version's notes after an update, a newer release's when it is first offered
     rk::ui::ChangelogWindow::startAtLaunch(notesDue);
+    // rooms with the other Rikugan apps on this machine (IDA, another Binary Ninja)
+    rk::irc::startPeers(QStringLiteral("binja"));
     LogInfo("Rikugan loaded (libomc %s)", omc_version());
     return true;
 }

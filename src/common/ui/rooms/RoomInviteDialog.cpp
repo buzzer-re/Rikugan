@@ -100,9 +100,12 @@ RoomInviteDialog::RoomInviteDialog(const RoomInfo* room, QWidget* parent)
     for (const RoomMember& c : irc::openChats()) {
         if (!section || section->data(0, kDbRole).toString() != c.db) {
             closeSection();
-            section = new QTreeWidgetItem(list_, {c.address});
+            // a database of another Rikugan (another IDA, a Binary Ninja) says which app it is open in
+            const QString host = irc::hostOf(c.db);
+            const QString label = host.isEmpty() ? c.address : c.address + QStringLiteral("  \u00b7  ") + host;
+            section = new QTreeWidgetItem(list_, {label});
             section->setData(0, kDbRole, c.db);
-            section->setData(0, kFindRole, c.address.toLower());
+            section->setData(0, kFindRole, label.toLower());
             section->setFlags(Qt::ItemIsEnabled);
             section->setFirstColumnSpanned(true);
             section->setExpanded(true);
