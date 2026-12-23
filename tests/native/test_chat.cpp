@@ -108,21 +108,39 @@ private Q_SLOTS:
         cfg.model = QStringLiteral("tiny/mock-1");
         QVERIFY(apply());
         auto chat = newChat();
-        bool compacted = false;
-        // the first compaction: a state after it ends, before the turn that follows it ends
-        bool turnEnded = false, stateFirst = false;
+        // Build a history that can be shortened, without crossing the threshold until the next prompt.
+        const QString filler = QStringLiteral("say:noted\n\n") + QString(8000, QLatin1Char('x'));
+        for (int i = 0; i < 2; ++i) {
+            const Finished f = run(*chat, filler);
+            QVERIFY(f.done);
+            QCOMPARE(f.status, QStringLiteral("completed"));
+        }
+
+        int tokensBefore = 0, tokensAfter = 0, question = 0;
+        bool turnEnded = false;
         QObject::connect(chat.get(), &rk::ChatSession::frame, [&](const QJsonObject& fr) {
             const QString type = fr.value("type").toString();
-            if (type == QLatin1String("auto_compaction_end") && !fr.value("aborted").toBool()) compacted = true;
-            if (type == QLatin1String("turn_end") && compacted && !stateFirst) turnEnded = true;
+            if (type == QLatin1String("auto_compaction_end") && !turnEnded)
+                tokensBefore = qMax(tokensBefore, fr.value("result").toObject().value("tokensBefore").toInt());
+            if (type == QLatin1String("turn_end")) turnEnded = true;
         });
-        QObject::connect(chat.get(), &rk::ChatSession::stateChanged, [&](const QJsonObject&) {
-            if (compacted && !turnEnded) stateFirst = true;
+        QObject::connect(chat.get(), &rk::ChatSession::stateChanged, [&](const QJsonObject& st) {
+            if (!tokensBefore || turnEnded || st.value("isSettled").toBool()) return;
+            const int tokens = st.value("contextUsage").toObject().value("tokens").toInt();
+            if (tokens > 0 && tokens < tokensBefore) tokensAfter = tokens;
         });
-        const QString filler = QStringLiteral("say:noted\n\n") + QString(40000, QLatin1Char('x'));
-        for (int i = 0; i < 4 && !compacted; ++i) QVERIFY(run(*chat, filler).done);
-        QVERIFY(compacted);
-        QVERIFY2(stateFirst, "the context use was refreshed only when the next turn ended");
+        QObject::connect(chat.get(), &rk::ChatSession::questionAsked, [&](int id, const QString&, const QStringList&) { question = id; });
+
+        // The pending prompt tips the context over the threshold. Its question holds the following turn open until
+        // we answer it, so a fast mock cannot finish the turn before the compaction state gets back to the UI.
+        chat->sendPrompt(QStringLiteral("batch:[") + QString(40000, QLatin1Char(' ')) +
+                         QStringLiteral(R"(["ask_user",{"question":"Continue?"}]])"));
+        QVERIFY2(rktest::waitFor([&] { return question || !chat->busy(); }, 30000) && question, "the next turn never asked its question");
+        QVERIFY2(tokensBefore > 0, "no context was compacted before the next turn");
+        QVERIFY2(rktest::waitFor([&] { return tokensAfter || turnEnded; }, 30000) && tokensAfter && !turnEnded,
+                 "compaction did not report the smaller context while the next turn was still waiting");
+        chat->answerQuestion(question, rk::UserAnswer{false, QStringLiteral("Continue")});
+        QVERIFY(rktest::waitFor([&] { return !chat->busy(); }, 30000));
     }
 
     // a command that runs a job of its own waits for the running turn, then runs from the queue

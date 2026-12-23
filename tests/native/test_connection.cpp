@@ -96,11 +96,17 @@ def pipe(a, b):
 def relay_one(c):
     try:
         c = ctx.wrap_socket(c, server_side=True)
-    except (OSError, ssl.SSLError):
+        # Schannel may finish the handshake before checking trust. An untrusted connection closes either way
+        # without sending HTTP; only a connection with application data may reach the mock.
+        first = c.recv(65536)
+    except OSError:
+        first = b''
+    if not first:
         c.close()
-        print('rejected', flush=True)
+        print('closed before request', flush=True)
         return
     u = socket.create_connection(('127.0.0.1', mock))
+    u.sendall(first)
     threading.Thread(target=pipe, args=(u, c), daemon=True).start()
     pipe(c, u)
 relay = socket.socket()
@@ -115,7 +121,6 @@ print(plain.server_address[1], tls.server_address[1], relay.getsockname()[1], fl
 plain.serve_forever()
 )PY";
 
-// A session's events are not needed: the relay tells whether a handshake was refused.
 class NoFrames : public rk::OmcListener {
 public:
     void onFrame(std::string_view, const std::string&) override {}
@@ -132,11 +137,10 @@ class ConnectionTestTest : public QObject {
     QProcess server_;
     int http_ = 0, https_ = 0, relay_ = 0, closed_ = 0;
 
-    // One prompt to the mock model through the HTTPS relay: "completed: <text>", or "certificate" when the relay saw
-    // omc refuse its certificate (omc retries that quietly with a backoff, so the first refusal ends the run).
+    // One prompt through the HTTPS relay, aborting as soon as the client closes without sending an HTTP request.
     QString chatThroughRelay() {
-        server_.readAll();  // refusals of an earlier run
-        int refused = 0;
+        server_.readAll();
+        bool refused = false;
         rk::OmcOptions o;
         o.cwd = rk::paths::scratchDir("tls-test");
         o.model = QStringLiteral("tlsmock/mock-1");
@@ -149,15 +153,14 @@ class ConnectionTestTest : public QObject {
             *out = ss.prompt(QStringLiteral("say:over tls"));
             *done = true;
         });
-        rktest::waitFor(
-            [&] {
-                refused += int(server_.readAll().count("rejected"));
-                return done->load() || refused > 0;
-            },
-            30000);
-        const QString result = done->load() ? out->status + QStringLiteral(": ") + out->lastText.trimmed()
-                               : refused      ? QStringLiteral("certificate")
-                                              : QStringLiteral("no answer");
+        rktest::waitFor([&] {
+            while (server_.canReadLine())
+                if (server_.readLine().trimmed() == "closed before request") refused = true;
+            return done->load() || refused;
+        }, 30000);
+        const QString result = done->load() ? out->status + QStringLiteral(": ") + (out->lastText.isEmpty() ? out->error : out->lastText.trimmed())
+                               : refused    ? QStringLiteral("TLS closed before request")
+                                            : QStringLiteral("no answer");
         s->abort();
         rktest::waitFor([&] { return done->load(); }, 20000);
         s->closeAndWait(10000);
@@ -256,7 +259,7 @@ private Q_SLOTS:
                                                   "openai-completions", "MOCK_KEY", {"mock-1"}};
         rk::CustomEndpoint& e = cfg.customEndpoints.last();
         QVERIFY(applyNow());
-        QCOMPARE(chatThroughRelay(), QStringLiteral("certificate"));
+        QCOMPARE(chatThroughRelay(), QStringLiteral("TLS closed before request"));
 
         e.caFile = dir_.filePath("cert.pem");
         QVERIFY(applyNow());
@@ -269,7 +272,7 @@ private Q_SLOTS:
 
         e.ignoreCertificate = false;
         QVERIFY(applyNow());
-        QCOMPARE(chatThroughRelay(), QStringLiteral("certificate"));
+        QCOMPARE(chatThroughRelay(), QStringLiteral("TLS closed before request"));
     }
 };
 

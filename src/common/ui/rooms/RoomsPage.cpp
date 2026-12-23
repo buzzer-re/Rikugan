@@ -784,7 +784,8 @@ bool RoomsPage::eventFilter(QObject* watched, QEvent* event) {
             return true;
         }
     } else if (watched == scroll_->viewport() && event->type() == QEvent::Resize) {
-        fitBubbles();
+        const auto* resize = static_cast<QResizeEvent*>(event);
+        if (resize->size().width() != resize->oldSize().width()) fitBubbles();
     }
     return QWidget::eventFilter(watched, event);
 }

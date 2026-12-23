@@ -640,43 +640,74 @@ private Q_SLOTS:
     void streamFollowsItsEnd() {
         QString error;
         QVERIFY2(rk::RoomStore::instance().create("long-thread", "you", {lost}, &error), qPrintable(error));
-        for (int i = 0; i < 24; ++i)
-            store("long-thread", i % 2 ? QStringLiteral("you") : lost.name,
-                  QString("Step %1: the stub copies the next stage, fixes its imports and relocations, then jumps to it.\nIt checks the PE header first.").arg(i));
+        const auto step = [](int i) {
+            return QStringLiteral("Step %1: ").arg(i) +
+                   QStringLiteral("The stub copies the next stage, fixes its imports and relocations, and checks the PE header. ").repeated(4).trimmed();
+        };
+        for (int i = 0; i < 24; ++i) store("long-thread", i % 2 ? QStringLiteral("you") : lost.name, step(i));
         rk::ui::RoomsPage page;
         showRoom(page, "long-thread");
-        QScrollBar* bar = page.findChild<QScrollArea*>("roomsScroll")->verticalScrollBar();
+        // Keep the members panel closed on both sides of the resize so it only narrows the conversation.
+        page.findChild<QToolButton*>("roomsMembersButton")->setChecked(false);
+        auto* scroll = page.findChild<QScrollArea*>("roomsScroll");
+        QScrollBar* bar = scroll->verticalScrollBar();
         const auto where = [&] { return QString("%1 of %2").arg(bar->value()).arg(bar->maximum()); };
         const auto atEnd = [&] { return bar->maximum() > 0 && bar->value() == bar->maximum(); };
-        QVERIFY2(rktest::waitFor(atEnd, 5000), qPrintable(where()));
+        const auto bottom = [&](const QLabel* bubble) {
+            return bubble->mapTo(scroll->widget(), QPoint(0, bubble->height())).y();
+        };
+        const auto bubbleWith = [&](const QString& text) -> QLabel* {
+            for (QLabel* bubble : scroll->widget()->findChildren<QLabel*>("roomsBubble"))
+                if (bubble->text() == text && bubble->isVisible()) return bubble;
+            return nullptr;
+        };
+        // A new row can exist before Qt has placed it. Wait for its position, not for the scroll range to grow:
+        // the viewport and the other wrapped rows can also change height during layout.
+        const auto appended = [&](const QString& text, const QLabel* previous) -> QLabel* {
+            QLabel* bubble = bubbleWith(text);
+            if (!bubble || bubble->mapTo(scroll->widget(), QPoint()).y() < bottom(previous) ||
+                bottom(bubble) > scroll->widget()->height()) return nullptr;
+            return bubble;
+        };
+        const auto follows = [&](const QLabel* bubble) {
+            if (!bubble || !atEnd()) return false;
+            const int viewportBottom = bottom(bubble) - bar->value();
+            return viewportBottom > 0 && viewportBottom <= scroll->viewport()->height();
+        };
+        const QString lastStep = step(23);
+        QLabel* lastInitial = nullptr;
+        QVERIFY2(rktest::waitFor([&] { return follows(lastInitial = bubbleWith(lastStep)); }, 5000), qPrintable(where()));
+        const int wideHeight = lastInitial->height();
+        const int wideWidth = scroll->viewport()->width();
 
+        // Posting your own message jumps to the end even if you were reading up the thread.
+        bar->setValue(bar->maximum() / 2);
         auto* input = page.findChild<QPlainTextEdit*>("roomsInput");
-        input->setPlainText("Where does the second stage land?");
+        const QString question = QStringLiteral("Where does the second stage land?");
+        input->setPlainText(question);
         QTest::keyClick(input, Qt::Key_Return);
-        QVERIFY2(rktest::waitFor([&] { return page.streamText().endsWith("You: Where does the second stage land?"); }, 5000),
-                 qPrintable(page.streamText()));
-        QVERIFY2(rktest::waitFor(atEnd, 5000), qPrintable(where()));
-        // every bubble wraps taller after the post was laid out: still at the end
-        const int before = bar->maximum();
+        QLabel* own = nullptr;
+        QVERIFY2(rktest::waitFor([&] { return follows(own = appended(question, lastInitial)); }, 5000), qPrintable(where()));
+        // The narrower viewport wraps the existing bubbles taller: it still follows the end.
         page.resize(700, 720);
-        QVERIFY2(rktest::waitFor([&] { return bar->maximum() > before; }, 5000), qPrintable(where()));
-        QTest::qWait(100);
-        QVERIFY2(atEnd(), qPrintable(where()));
+        QVERIFY2(rktest::waitFor([&] {
+            return scroll->viewport()->width() < wideWidth && lastInitial->height() > wideHeight && follows(own);
+        }, 5000), qPrintable(where()));
 
-        // scrolled up to read: another member's message does not move the view
+        // Scrolled up to read: another member's message is laid out without moving the view.
         bar->setValue(bar->maximum() / 2);
         const int reading = bar->value();
-        int max = bar->maximum();
-        store("long-thread", lost.name, "A message while you read.");
-        QVERIFY(rktest::waitFor([&] { return page.streamText().endsWith(lost.name + ": A message while you read."); }, 5000));
-        QVERIFY2(rktest::waitFor([&] { return bar->maximum() > max; }, 5000), qPrintable(where()));
-        QTest::qWait(100);
+        const QString whileReading = QStringLiteral("A message while you read.");
+        store("long-thread", lost.name, whileReading);
+        QLabel* other = nullptr;
+        QVERIFY(rktest::waitFor([&] { return (other = appended(whileReading, own)) != nullptr; }, 5000));
         QCOMPARE(bar->value(), reading);
-        // back at the end, it follows the next one
+        QVERIFY(bar->value() < bar->maximum());
+        // Back at the end, it follows the next row as it is laid out.
         bar->setValue(bar->maximum());
-        max = bar->maximum();
-        store("long-thread", lost.name, "And one more, at the end.");
-        QVERIFY2(rktest::waitFor([&] { return bar->maximum() > max && atEnd(); }, 5000), qPrintable(where()));
+        const QString next = QStringLiteral("And one more, at the end.");
+        store("long-thread", lost.name, next);
+        QVERIFY2(rktest::waitFor([&] { return follows(appended(next, other)); }, 5000), qPrintable(where()));
     }
 
     // "@" at a word start lists the room's members (handle, chat · database, state), filtered by what follows it;
