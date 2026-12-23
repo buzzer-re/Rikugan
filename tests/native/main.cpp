@@ -5,6 +5,7 @@
 #include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QLabel>
 #include <QProcess>
 #include <QRegularExpression>
@@ -138,8 +139,26 @@ int main(int argc, char** argv) {
     int failures = 0;
     for (const rktest::Factory& f : rktest::registry()) {
         QObject* t = f();
-        if (only.isEmpty() || only.contains(QString::fromLatin1(t->metaObject()->className())))
-            failures += QTest::qExec(t, argc, argv);
+        const QString name = QString::fromLatin1(t->metaObject()->className());
+        if (only.isEmpty() || only.contains(name)) {
+            if (argc == 1 && qEnvironmentVariableIsSet("RK_TEST_FILE_LOG")) {
+                const QString path = tmp.filePath(name + QStringLiteral(".log"));
+                const int failed = QTest::qExec(t, {QString::fromLocal8Bit(argv[0]), QStringLiteral("-o"), path + QStringLiteral(",txt")});
+                failures += failed;
+                if (failed) {
+                    QFile report(path);
+                    if (report.open(QIODevice::ReadOnly)) {
+                        const QByteArray text = report.readAll();
+                        std::fwrite(text.constData(), 1, size_t(text.size()), stderr);
+                    } else {
+                        std::fprintf(stderr, "%s: %d failures; cannot read QtTest log: %s\n",
+                                     qPrintable(name), failed, qPrintable(report.errorString()));
+                    }
+                }
+            } else {
+                failures += QTest::qExec(t, argc, argv);
+            }
+        }
         delete t;
     }
     mock.kill();

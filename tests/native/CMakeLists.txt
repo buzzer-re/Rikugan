@@ -18,4 +18,6 @@ if(WIN32)
     get_filename_component(_rk_qt_bin "${_rk_moc}" DIRECTORY)
     set_target_properties(rikugan_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
     set_tests_properties(rikugan_tests PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_rk_qt_bin}")
+    # The Windows runner's captured output can omit QtTest's stdout; print failing class logs to stderr.
+    set_property(TEST rikugan_tests APPEND PROPERTY ENVIRONMENT "RK_TEST_FILE_LOG=1")
 endif()

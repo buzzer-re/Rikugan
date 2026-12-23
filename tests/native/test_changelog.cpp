@@ -5,8 +5,9 @@
 #include <QFile>
 #include <QImage>
 #include <QPixmap>
-#include <QProcess>
 #include <QScrollBar>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTextDocument>
@@ -25,15 +26,6 @@ using namespace rk;
 using rk::ui::ChangelogView;
 
 namespace {
-
-const char kServer[] = R"PY(
-import functools, http.server, sys
-h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
-h.log_message = lambda *a: None
-srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), h)
-print(srv.server_address[1], flush=True)
-srv.serve_forever()
-)PY";
 
 // 8x8, two frames: red, then blue, 60 ms each, looping
 const char kGif[] =
@@ -67,15 +59,13 @@ QSizeF laidOut(ChangelogView& view, const QString& url) {
 class ChangelogTest : public QObject {
     Q_OBJECT
     QTemporaryDir site;
-    QProcess server;
+    QTcpServer server;
     QString base;
 
-    void startServer() {
-        server.setProgram(rktest::python());
-        server.setArguments({QStringLiteral("-c"), QString::fromLatin1(kServer), site.path()});
-        server.start();
-        QVERIFY(server.waitForReadyRead(10000));
-        base = QStringLiteral("http://127.0.0.1:%1").arg(QString::fromLatin1(server.readLine().trimmed()));
+    bool startServer() {
+        if (!server.listen(QHostAddress::LocalHost)) return false;
+        base = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+        return true;
     }
 
 private Q_SLOTS:
@@ -93,12 +83,29 @@ private Q_SLOTS:
         QVERIFY(notes.open(QIODevice::WriteOnly));
         notes.write("### Faster everything\n\nRikugan 9.9.9 is here.\n");
         notes.close();
-        startServer();
-    }
-
-    void cleanupTestCase() {
-        server.kill();
-        server.waitForFinished();
+        connect(&server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket* socket = server.nextPendingConnection()) {
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                connect(socket, &QTcpSocket::readyRead, socket, [this, socket] {
+                    const QByteArray request = socket->property("request").toByteArray() + socket->readAll();
+                    if (!request.contains("\r\n\r\n")) {
+                        socket->setProperty("request", request);
+                        return;
+                    }
+                    const QByteArray path = request.split(' ').value(1);
+                    QByteArray body;
+                    if (path == "/wide.png" || path == "/anim.gif" || path == "/download/v9.9.9/rikugan-9.9.9-notes.md") {
+                        QFile file(site.path() + QString::fromLatin1(path));
+                        if (file.open(QIODevice::ReadOnly)) body = file.readAll();
+                    }
+                    socket->write(body.isEmpty() ? "HTTP/1.1 404 Not Found\r\n" : "HTTP/1.1 200 OK\r\n");
+                    socket->write("Connection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n");
+                    socket->write(body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        QVERIFY2(startServer(), qPrintable(server.errorString()));
     }
 
     void notesPopUpOnceAfterAnUpdate() {
@@ -150,16 +157,20 @@ private Q_SLOTS:
     }
 
     void picturesStayForOfflineUse() {
-        // fetched by the test before: the cache answers without the server
-        server.kill();
-        server.waitForFinished();
+        const QString png = base + QStringLiteral("/wide.png");
+        const QString notes = QStringLiteral("![wide](%1)\n").arg(png);
+        {
+            ChangelogView first;
+            first.setNotes(notes);
+            QVERIFY(rktest::waitFor([&] { return middle(shown(first, png)) == QColor(0, 200, 0); }));
+        }
+        server.close();
         ChangelogView view;
         view.resize(820, 640);
         view.show();
-        const QString png = base + QStringLiteral("/wide.png");
-        view.setNotes(QStringLiteral("![wide](%1)\n").arg(png));
+        view.setNotes(notes);
         QVERIFY(rktest::waitFor([&] { return middle(shown(view, png)) == QColor(0, 200, 0); }));
-        startServer();
+        QVERIFY2(startServer(), qPrintable(server.errorString()));
     }
 
     void localFilesAreNeverRead() {
