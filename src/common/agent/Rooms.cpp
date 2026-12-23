@@ -199,7 +199,22 @@ std::optional<RoomInfo> RoomStore::create(const QString& room, const QString& cr
         n = notifier_;
     }
     if (n) ChangeNotifier::post(n, id);
+    wrote(id);
     return info;
+}
+
+void RoomStore::setOnWrite(std::function<void(const QString& room)> fn) {
+    std::lock_guard<std::mutex> g(g_mu);
+    onWrite_ = std::move(fn);
+}
+
+void RoomStore::wrote(const QString& id) {
+    std::function<void(const QString&)> fn;
+    {
+        std::lock_guard<std::mutex> g(g_mu);
+        fn = onWrite_;
+    }
+    if (fn) fn(id);
 }
 
 template <typename F>
@@ -207,6 +222,7 @@ std::optional<RoomInfo> RoomStore::change(const QString& room, QString* error, F
     const QString id = slug(room);
     std::optional<RoomInfo> out;
     QPointer<ChangeNotifier> n;
+    bool changed = false;
     {
         std::lock_guard<std::mutex> g(g_mu);
         const QString dir = dirOf(id);
@@ -214,7 +230,6 @@ std::optional<RoomInfo> RoomStore::change(const QString& room, QString* error, F
             *error = QStringLiteral("there is no room #%1").arg(id);
             return std::nullopt;
         }
-        bool changed = false;
         const bool ok = locked(dir, false, error, [&] {
             bool read = false;
             RoomInfo info = infoFrom(id, readJsonObject(dir + kRoomFile, &read));
@@ -230,6 +245,7 @@ std::optional<RoomInfo> RoomStore::change(const QString& room, QString* error, F
         if (changed) n = notifier_;
     }
     if (n) ChangeNotifier::post(n, id);
+    if (changed) wrote(id);
     return out;
 }
 
@@ -305,13 +321,16 @@ QStringList RoomStore::mentions(const QString& body, const RoomInfo& room) {
     return out;
 }
 
-// The newest message's ts of a room (g_mu held): read from the log once, then kept as messages are posted.
+// The newest message's ts of a room (g_mu held): read from the log, then kept while the log's size stays what this
+// process last saw (another process's append changes it).
 qint64 RoomStore::lastTsLocked(const QString& id) {
-    if (const auto it = lastTs_.constFind(id); it != lastTs_.constEnd()) return *it;
-    const QList<RoomMessage> log = readLog(dirOf(id) + QStringLiteral("/messages.jsonl"));
+    const QString file = dirOf(id) + QStringLiteral("/messages.jsonl");
+    const qint64 size = QFileInfo(file).size();
+    if (const auto it = lastTs_.constFind(id); it != lastTs_.constEnd() && it->first == size) return it->second;
+    const QList<RoomMessage> log = readLog(file);
     qint64 last = 0;
     for (const RoomMessage& m : log) last = std::max(last, m.ts);
-    lastTs_.insert(id, last);
+    lastTs_.insert(id, {size, last});
     return last;
 }
 
@@ -351,9 +370,10 @@ std::optional<RoomMessage> RoomStore::post(RoomMessage m, QString* error) {
             *error = QStringLiteral("there is no room #%1").arg(id);
             return std::nullopt;
         }
-        // later than the room's last message: a member's delivered mark then names exactly what it has had
-        m.ts = std::max(QDateTime::currentMSecsSinceEpoch(), lastTsLocked(id) + 1);
         const bool ok = locked(dir, false, error, [&] {
+            // later than the room's last message, read under the room's lock (another process may have just posted):
+            // a member's delivered mark then names exactly what it has had
+            m.ts = std::max(QDateTime::currentMSecsSinceEpoch(), lastTsLocked(id) + 1);
             QFile log(dir + QStringLiteral("/messages.jsonl"));
             if (!log.open(QIODevice::Append)) {
                 *error = QStringLiteral("cannot write %1: %2").arg(log.fileName(), log.errorString());
@@ -368,10 +388,11 @@ std::optional<RoomMessage> RoomStore::post(RoomMessage m, QString* error) {
             return true;
         });
         if (!ok) return std::nullopt;
-        lastTs_.insert(id, m.ts);
+        lastTs_.insert(id, {QFileInfo(dir + QStringLiteral("/messages.jsonl")).size(), m.ts});
         n = notifier_;
     }
     if (n) ChangeNotifier::post(n, id);
+    wrote(id);
     return m;
 }
 

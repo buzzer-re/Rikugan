@@ -19,6 +19,7 @@
 #include "common/config/RikuganConfig.h"
 #include "common/omc/AuthSync.h"
 #include "common/omc/ExternalLogins.h"
+#include "common/omc/ServiceSession.h"
 #include "common/omc/YamlWriter.h"
 #include "common/util/Embedded.h"
 #include "common/util/Env.h"
@@ -33,6 +34,9 @@ namespace {
 QString g_standaloneAgentDir;
 QString g_baseCa;  // the CA file the environment named at start (prepare), under the connections' certificates
 std::atomic<bool> g_discover{false};  // the latest applyProviderSettings' switch, for its reload thread
+// omc's extendedContext as this process last set it: in config.yml at start (omc reads that once), then by
+// /extended-context on a provider settings change
+std::atomic<bool> g_extended{true};
 constexpr char kMarker[] = ".rikugan-builtin";
 
 QString firstExisting(std::initializer_list<const char*> files) {
@@ -55,7 +59,9 @@ void writeManagedConfig() {
         {"skills", QJsonObject{{"compressDescriptions", false}}},
         {"memory", QJsonObject{{"backend", "off"}}},
         {"mcp", QJsonObject{{"enableProjectConfig", false}}},
+        {"extendedContext", RikuganConfig::instance().extendedContext},
     };
+    g_extended = RikuganConfig::instance().extendedContext;
     writeFileAtomic(paths::omcAgentDir() + QStringLiteral("/config.yml"), toYaml(cfg));
 }
 
@@ -159,13 +165,24 @@ void AgentHome::applyProviderSettings(std::function<void()> done) {
     const bool discover = RikuganConfig::instance().discoverLocalModels;
     applyDiscoveryEnv(discover);
     g_discover = discover;
-    spawnThread([done = std::move(done)] {
+    const bool extended = RikuganConfig::instance().extendedContext;
+    spawnThread([done = std::move(done), extended] {
         // one reload at a time, each with the latest switch: two quick saves never leave the older one in effect
         static std::mutex mu;
         {
             std::lock_guard lock(mu);
             omc_reload_models(g_discover.load());
         }
+        // omc's global settings are read once per process: its own command changes extendedContext and re-applies
+        // every model's window at once (on the service session's worker; it runs without the model)
+        if (g_extended.exchange(extended) != extended)
+            if (const std::shared_ptr<OmcSession> s = ServiceSession::get())
+                s->post([extended](OmcSession& o) {
+                    const OmcSession::PromptOutcome r = o.prompt(extended ? QStringLiteral("/extended-context on")
+                                                                          : QStringLiteral("/extended-context off"));
+                    if (r.status != QLatin1String("completed"))
+                        log(QStringLiteral("Rikugan: extended context was not changed: %1").arg(r.error));
+                });
         if (done) QMetaObject::invokeMethod(uiAnchor(), done, Qt::QueuedConnection);
     });
 }

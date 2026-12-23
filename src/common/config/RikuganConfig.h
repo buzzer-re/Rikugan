@@ -31,6 +31,9 @@ struct RikuganConfig {
     bool useOmcLogins = false;
     bool useExternalLogins = false;  // Claude Code's and Codex's logins (ExternalLogins.h)
     bool discoverLocalModels = false;
+    // Each model's full advertised context window (omc's extendedContext), not its standard one: a model with a
+    // long-context tier gets the larger window.
+    bool extendedContext = true;
     // Disk and shell tools ask once per chat (Permissions.h) unless these are on: then every chat runs them freely.
     bool autoAllowFiles = false;     // read, write, edit
     bool autoAllowCommands = false;  // bash

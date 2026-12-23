@@ -1,8 +1,10 @@
 #include "common/agent/Databases.h"
 
 #include <algorithm>
+#include <map>
 #include <mutex>
 
+#include <QDateTime>
 #include <QFileInfo>
 
 #include "common/agent/ChatContext.h"
@@ -17,6 +19,7 @@ namespace {
 
 std::mutex g_mu;
 std::vector<std::weak_ptr<DbContext>> g_all;
+std::map<QString, qint64> g_openedAt;  // by database id
 TabOpener g_tabOpener;
 
 QString canonical(const QString& path) {
@@ -40,6 +43,18 @@ void add(const std::shared_ptr<DbContext>& db) {
     g_all.erase(std::remove_if(g_all.begin(), g_all.end(), [](const std::weak_ptr<DbContext>& w) { return w.expired(); }),
                 g_all.end());
     g_all.push_back(db);
+    // the time is kept for a database id seen again, so its address does not change when it is opened again
+    g_openedAt.try_emplace(db->dbId, QDateTime::currentMSecsSinceEpoch());
+}
+
+qint64 openedAt(const QString& dbId) {
+    std::lock_guard<std::mutex> g(g_mu);
+    for (const std::weak_ptr<DbContext>& w : g_all)
+        if (auto db = w.lock(); db && db->dbId == dbId) {
+            const auto it = g_openedAt.find(dbId);
+            return it == g_openedAt.end() ? 0 : it->second;
+        }
+    return 0;
 }
 
 std::vector<std::shared_ptr<DbContext>> all() {
