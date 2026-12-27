@@ -26,6 +26,7 @@
 #include "common/omc/EventQueue.h"
 #include "common/omc/OmcSession.h"
 #include "common/util/Files.h"
+#include "common/util/Log.h"
 
 namespace rk {
 
