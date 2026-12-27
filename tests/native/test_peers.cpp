@@ -54,6 +54,13 @@ void record(rk::ChatSession* s, const QString& file) {
     QObject::connect(s, &rk::ChatSession::busyChanged, s, [file](bool busy) { append(file, QJsonObject{{"type", "busy"}, {"busy", busy}}); });
 }
 
+// A ScriptedMock script with one call. Appended: QJsonArray{QJsonArray{...}} nests with GCC and copies with Clang and MSVC.
+QString oneCall(const QString& tool, const QJsonObject& args) {
+    QJsonArray script;
+    script.append(QJsonArray{tool, args});
+    return "calls:" + QString::fromUtf8(QJsonDocument(script).toJson(QJsonDocument::Compact));
+}
+
 }  // namespace
 
 // The other process: argv = exe --peer-probe <mock port> <scripted mock port> <events file>. Its chat says "probe
@@ -256,8 +263,8 @@ private Q_SLOTS:
         QString error;
         QVERIFY2(rk::RoomStore::instance().create("ask", "you", {them}, &error), qPrintable(error));
         QVERIFY2(rk::RoomStore::instance().create("back", "you", {them, me}, &error), qPrintable(error));
-        const QJsonArray script{QJsonArray{"write", QJsonObject{{"path", "agent://#back"}, {"content", "say:pong from the probe"}}}};
-        QVERIFY(rk::irc::userPost("ask", "calls:" + QString::fromUtf8(QJsonDocument(script).toJson(QJsonDocument::Compact)), &error));
+        const QString script = oneCall("write", QJsonObject{{"path", "agent://#back"}, {"content", "say:pong from the probe"}});
+        QVERIFY(rk::irc::userPost("ask", script, &error));
         bool inRoom = false;
         QVERIFY2(rktest::waitFor([&] {
             for (const rk::RoomMessage& m : rk::RoomStore::instance().messages("back", 0))
@@ -271,8 +278,8 @@ private Q_SLOTS:
     // A direct message by handle reaches the other app's chat.
     void directMessageByHandle() {
         const rk::RoomMember them = *probeMember();
-        const QJsonArray script{QJsonArray{"write", QJsonObject{{"path", "agent://" + them.name}, {"content", "say:direct from the local chat"}}}};
-        runMine("calls:" + QString::fromUtf8(QJsonDocument(script).toJson(QJsonDocument::Compact)));
+        const QString script = oneCall("write", QJsonObject{{"path", "agent://" + them.name}, {"content", "say:direct from the local chat"}});
+        runMine(script);
         QVERIFY2(rktest::waitFor([&] { return contains(probeSaid(), "direct from the local chat"); }, 60000), whyNot().constData());
     }
 
