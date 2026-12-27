@@ -59,6 +59,8 @@ void writeManagedConfig() {
         {"skills", QJsonObject{{"compressDescriptions", false}}},
         {"memory", QJsonObject{{"backend", "off"}}},
         {"mcp", QJsonObject{{"enableProjectConfig", false}}},
+        // the host's MCP tools turned on or off during a run reach the model at its next step
+        {"context", QJsonObject{{"applyToolChangesImmediately", true}}},
         {"extendedContext", RikuganConfig::instance().extendedContext},
     };
     g_extended = RikuganConfig::instance().extendedContext;

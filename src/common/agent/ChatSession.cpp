@@ -1,6 +1,7 @@
 #include "common/agent/ChatSession.h"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -266,7 +267,9 @@ void ChatSession::openSession() {
 
     std::weak_ptr<EventQueue> wq = events_;
     std::weak_ptr<ChatContext> wctx = ctx_;
-    listener_ = std::make_shared<SessionListener>(ctx_, [wq, wctx](std::string_view type, const std::string& json) {
+    auto reloading = std::make_shared<std::atomic<bool>>(false);
+    listener_ = std::make_shared<SessionListener>(ctx_, [wq, wctx, reloading](std::string_view type, const std::string& json) {
+        if (*reloading && type == "command_output") return;  // the /reload below is not the user's
         if (auto c = wctx.lock()) c->notifyFrame(type);
         if (auto q = wq.lock()) q->push(json);
     });
@@ -276,6 +279,15 @@ void ChatSession::openSession() {
     if (o.ircBridge) irc::attach(ctx_);
     if (!entry_.sessionFile.isEmpty()) {
         transcriptPending_ = true;
+        // while the provider's prompt cache holds the chat's last request, omc resumes with the system prompt and tools
+        // of that request: its /reload takes the ones of this opening (no model call; nothing happens when they match)
+        session_->post([reloading](OmcSession& s) {
+            *reloading = true;
+            const QJsonObject r = s.request(QJsonObject{{"type", "prompt"}, {"message", "/reload"}});
+            *reloading = false;
+            if (s.isOpen() && !r.value(QStringLiteral("success")).toBool())
+                log(QStringLiteral("Rikugan: the chat keeps its earlier system prompt: %1").arg(r.value(QStringLiteral("error")).toString()));
+        });
         session_->post([wq](OmcSession& s) {
             const QJsonObject r = s.request(QJsonObject{{"type", "get_messages"}});
             if (auto q = wq.lock())

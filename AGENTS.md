@@ -409,7 +409,8 @@ selecting the chat's view, since the server's active view is global. They also m
 - On: the server's tools join the database's registry (`category` `host_mcp`, flag `External`, `Mutating` unless
   read-only) and `chatToolVisible` hides every non-`chat` Rikugan tool for that database. The system prompt gets
   `prompts/system/host_mcp.md`. omc cannot change a live session's system prompt, so `ChatSession::hostToolsChanged`
-  closes idle sessions (they resume on demand). A busy session gets `set_host_tools` at once and closes when its
+  closes idle sessions (they resume on demand, see `ChatSession::openSession`: omc's `/reload` makes a resumed session
+  send the current prompt and tools even while the provider's prompt cache holds the old ones). A busy session gets `set_host_tools` at once and closes when its
   run ends.
 - Calls run through `ToolDispatcher` like every host tool, so the profile, phase gate, approval, sanitizing and
   result cap all apply. `HostMcp::call` serializes them and selects the view first. A change they make is

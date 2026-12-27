@@ -5,7 +5,8 @@
 //
 // `plan:<text>` and `say:<text>`: <text> up to the first blank line (`plan:` wins over `calls:`, so a script can plant
 // a plan in its findings, written `pl\u0061n:` inside the script's JSON). `calls:[[tool, args], ...]`: one call per
-// request until the script is done, then "script done". Anything else: "ok".
+// request until the script is done, then "script done". `knows:<word>`: "yes" when the request's system prompt or tools
+// carry the word, else "no". Anything else: "ok". Every answer reports a prompt cache hit, as the real providers do.
 #include <QFile>
 #include <QHostAddress>
 #include <QProcess>
@@ -77,6 +78,9 @@ class H(BaseHTTPRequestHandler):
             done = sum(1 for m in msgs[ui + 1:] if m.get("role") == "tool")
             if done < len(script): call = script[done]
             else: text = "script done"
+        elif "knows:" in u:
+            head = json.dumps([[text_of(m) for m in msgs if m.get("role") in ("system", "developer")], body.get("tools")])
+            text = "yes" if u[u.index("knows:") + 6:].split()[0] in head else "no"
         elif "say:" in u:
             text = u[u.index("say:") + 4:].split("\n\n")[0]
         base = {"id": "c1", "object": "chat.completion.chunk", "model": body.get("model")}
@@ -87,7 +91,8 @@ class H(BaseHTTPRequestHandler):
         else:
             chunks = [{**base, "choices": [{"index": 0, "delta": {"content": text}}]},
                       {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
-        chunks.append({**base, "choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
+        chunks.append({**base, "choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+                                                           "prompt_tokens_details": {"cached_tokens": 8}}})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Transfer-Encoding", "chunked")
