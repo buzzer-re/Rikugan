@@ -23,6 +23,7 @@
 #include "common/config/RikuganConfig.h"
 #include "common/omc/AgentHome.h"
 #include "common/ui/ChatHub.h"
+#include "common/util/Log.h"
 
 namespace {
 
@@ -37,14 +38,20 @@ private:
 
 QString endpoint(int port) { return QStringLiteral("http://127.0.0.1:%1/v1").arg(port); }
 
-// The frames a chat shows, one JSON line each (message_end and rikugan_room), appended to `file`.
+void append(const QString& file, const QJsonObject& o) {
+    QFile out(file);
+    if (out.open(QIODevice::Append)) out.write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');
+}
+
+// What a chat shows, one JSON line each, appended to `file`: its messages and room cards whole, the other frames by
+// type, and when it starts and stops working (what the test prints when the other app did not answer).
 void record(rk::ChatSession* s, const QString& file) {
     QObject::connect(s, &rk::ChatSession::frame, s, [file](const QJsonObject& f) {
         const QString type = f.value(QStringLiteral("type")).toString();
-        if (type != QLatin1String("message_end") && type != QLatin1String("rikugan_room")) return;
-        QFile out(file);
-        if (out.open(QIODevice::Append)) out.write(QJsonDocument(f).toJson(QJsonDocument::Compact) + '\n');
+        if (type == QLatin1String("message_end") || type == QLatin1String("rikugan_room")) append(file, f);
+        else if (type != QLatin1String("message_update")) append(file, QJsonObject{{"type", type}});
     });
+    QObject::connect(s, &rk::ChatSession::busyChanged, s, [file](bool busy) { append(file, QJsonObject{{"type", "busy"}, {"busy", busy}}); });
 }
 
 }  // namespace
@@ -55,6 +62,8 @@ int peerProbe(int argc, char** argv) {
     QApplication app(argc, argv);
     const int mockPort = QByteArray(argv[2]).toInt(), modePort = QByteArray(argv[3]).toInt();
     const QString events = QString::fromLocal8Bit(argv[4]);
+    // Rikugan's own log lines go into the events file too
+    rk::setLogSink([events](const QString& m) { append(events, QJsonObject{{"type", "log"}, {"text", m}}); });
     rk::RikuganConfig& cfg = rk::RikuganConfig::instance();
     cfg.customEndpoints = {{"mock", endpoint(mockPort), "openai-completions", "MOCK_KEY", {"mock-1"}},
                            {"modemock", endpoint(modePort), "openai-completions", "MOCK_KEY", {"m1"}}};
@@ -122,6 +131,27 @@ class PeersTest : public QObject {
 
     static bool contains(const QStringList& said, const QString& text) {
         return std::any_of(said.begin(), said.end(), [&](const QString& s) { return s.contains(text); });
+    }
+
+    // When the other app did not answer: its last events (frames, run state, log lines) and the messages still waiting in
+    // its inbox (a message left there was never noticed).
+    QByteArray whyNot() const {
+        QStringList out;
+        QFile f(events);
+        if (f.open(QIODevice::ReadOnly)) {
+            const QList<QByteArray> lines = f.readAll().split('\n');
+            out << QStringLiteral("other app's last events:");
+            for (qsizetype i = std::max<qsizetype>(0, lines.size() - 40); i < lines.size(); ++i)
+                if (!lines[i].isEmpty()) out << QString::fromUtf8(lines[i]).left(300);
+        }
+        if (const std::optional<rk::peers::Peer> p = probe()) {
+            const QDir inbox(QDir(rktest::env().home).filePath(".rikugan/peers/" + p->id + ".inbox"));
+            out << QStringLiteral("waiting in its inbox: ") + inbox.entryList(QDir::Files).join(QStringLiteral(", "));
+            for (const rk::peers::Chat& c : p->chats) out << QStringLiteral("its chat %1: %2").arg(c.handle, c.state);
+        } else {
+            out << QStringLiteral("the other app is not listed");
+        }
+        return out.join(QLatin1Char('\n')).toUtf8();
     }
 
     void runMine(const QString& prompt) {
@@ -209,10 +239,13 @@ private Q_SLOTS:
         const std::optional<rk::irc::Reach> reach = rk::irc::userPost("across", "@" + them.name + " say:hello from the other app", &error);
         QVERIFY2(reach, qPrintable(error));
         QCOMPARE(reach->reached, QStringList{them.name});
-        QVERIFY2(rktest::waitFor([&] { return contains(probeSaid(), "hello from the other app"); }, 60000), qPrintable(probeSaid().join('\n')));
-        // its mark moved: it was given the post once
-        const rk::RoomInfo info = *rk::RoomStore::instance().room("across");
-        QCOMPARE(rk::RoomStore::instance().unreadCount("across", *info.member(them.db, them.chat)), 0);
+        QVERIFY2(rktest::waitFor([&] { return contains(probeSaid(), "hello from the other app"); }, 60000), whyNot().constData());
+        // its mark moves: it was given the post (the other app writes the mark after it hands the post to its chat)
+        QVERIFY2(rktest::waitFor([&] {
+            const rk::RoomInfo info = *rk::RoomStore::instance().room("across");
+            return rk::RoomStore::instance().unreadCount("across", *info.member(them.db, them.chat)) == 0;
+        }, 10000),
+                 whyNot().constData());
     }
 
     // The other app's chat, asked in a room of its own, posts in a room it shares with this process's chat: the post
@@ -231,7 +264,7 @@ private Q_SLOTS:
                 inRoom |= m.from == them.name && m.body.contains("pong from the probe");
             return inRoom;
         }, 60000),
-                 "the other app's chat never posted");
+                 whyNot().constData());
         QVERIFY2(rktest::waitFor([&] { return contains(mineSaid, "pong from the probe"); }, 60000), qPrintable(mineSaid.join('\n')));
     }
 
@@ -240,7 +273,7 @@ private Q_SLOTS:
         const rk::RoomMember them = *probeMember();
         const QJsonArray script{QJsonArray{"write", QJsonObject{{"path", "agent://" + them.name}, {"content", "say:direct from the local chat"}}}};
         runMine("calls:" + QString::fromUtf8(QJsonDocument(script).toJson(QJsonDocument::Compact)));
-        QVERIFY2(rktest::waitFor([&] { return contains(probeSaid(), "direct from the local chat"); }, 60000), qPrintable(probeSaid().join('\n')));
+        QVERIFY2(rktest::waitFor([&] { return contains(probeSaid(), "direct from the local chat"); }, 60000), whyNot().constData());
     }
 
     // A process that ends without a word (killed) is no longer offered, and what it left is removed.
