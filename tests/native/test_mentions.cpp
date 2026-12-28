@@ -20,6 +20,7 @@
 #include "common/agent/Mentions.h"
 #include "common/agent/SystemPrompt.h"
 #include "common/config/Profile.h"
+#include "common/config/RikuganConfig.h"
 #include "common/util/Files.h"
 
 namespace {
@@ -84,7 +85,10 @@ class MentionsTest : public QObject {
     QString expand(const QString& text) { return rk::expandMentions(*db, chat, text, nullptr); }
 
 private Q_SLOTS:
+    void cleanupTestCase() { rk::RikuganConfig::instance().suggestNextMessage = true; }
+
     void initTestCase() {
+        rk::RikuganConfig::instance().suggestNextMessage = false;  // its request would be the last one the mock logs
         QVERIFY(dir.isValid());
         auto h = std::make_unique<MentionHost>();
         h->dbPath = dir.filePath(QStringLiteral("m.bndb"));

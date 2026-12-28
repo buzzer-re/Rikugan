@@ -1,5 +1,6 @@
 # The omc (oh-my-c) commit Rikugan builds against in CI and the release: libomc API 3 (omc_set_result_filter, and
 # omc_set_tls / omc_reload_models for provider settings without a restart), the settings tree and the model catalog
 # that readers on other threads can hold, and the RPC IRC bridge (set_irc_bridge, irc_deliver) that rooms use.
-# omc 19.8.12: Claude Opus 5.6 and Sonnet 5.6. build-tools/ci.sh omc checks it out.
-002b0e223e756021eddb68f30fec0aa5fe4c8a5b
+# omc 19.8.12 (Claude Opus 5.6 and Sonnet 5.6) and the RPC command predict_prompt, which message suggestions use.
+# build-tools/ci.sh omc checks it out.
+a3d1094bc6058da8fb858490ce3d70fec4922a8f

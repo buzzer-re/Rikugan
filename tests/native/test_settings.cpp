@@ -142,6 +142,9 @@ private Q_SLOTS:
             auto* verify = dlg.findChild<QCheckBox*>(QStringLiteral("verifyFindings"));
             QVERIFY(verifier && verify);
             QVERIFY(verify->isChecked());
+            auto* suggest = dlg.findChild<QCheckBox*>(QStringLiteral("suggestNext"));
+            QVERIFY(suggest && suggest->isChecked());
+            suggest->setChecked(false);
             QVERIFY(rktest::waitFor([&] { return verifier->findData(QStringLiteral("modemock/m1")) >= 0; }, 30000));
             QVERIFY(verifier->findData(QStringLiteral("mock/mock-1")) >= 0);
             QCOMPARE(verifier->currentData().toString(), QString());  // same as the chat
@@ -152,6 +155,7 @@ private Q_SLOTS:
         QCOMPARE(rk::RikuganConfig::instance().verifierModel, QStringLiteral("modemock/m1"));
         QCOMPARE(rk::RikuganConfig::load().verifierModel, QStringLiteral("modemock/m1"));
         QVERIFY(!rk::RikuganConfig::load().verifyFindings);
+        QVERIFY(!rk::RikuganConfig::load().suggestNextMessage);
         {
             // the choice survives the model list arriving (the combo is refilled then)
             rk::SettingsDialog dlg;

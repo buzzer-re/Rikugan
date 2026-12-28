@@ -71,6 +71,7 @@ RikuganConfig RikuganConfig::load() {
     integer("smooth_streaming_ms", c.smoothStreamingMs);
     boolean("verify_findings", c.verifyFindings);
     boolean("rooms_auto_answer", c.roomsAutoAnswer);
+    boolean("suggest_next_message", c.suggestNextMessage);
     str("verifier_model", c.verifierModel);
     boolean("check_for_updates", c.checkForUpdates);
     c.disabledSkills = toStrings(o.value(QStringLiteral("disabled_skills")));
@@ -127,6 +128,7 @@ bool RikuganConfig::save() const {
         {"smooth_streaming_ms", c.smoothStreamingMs},
         {"verify_findings", c.verifyFindings},
         {"rooms_auto_answer", c.roomsAutoAnswer},
+        {"suggest_next_message", c.suggestNextMessage},
         {"verifier_model", c.verifierModel},
         {"disabled_skills", fromStrings(c.disabledSkills)},
         {"active_profile", c.activeProfile},

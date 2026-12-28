@@ -579,6 +579,9 @@ void ChatSession::setBusy(bool busy) {
     busy_ = busy;
     ctx_->running = busy;
     if (busy) {
+        ++suggestionFor_;
+        suggestion_.clear();
+        turnRan_ = false;
         irc::runStarted(ctx_.get());  // a room answer it writes shows as typing while this run lasts
     } else {
         ctx_->waking = false;
@@ -590,7 +593,20 @@ void ChatSession::setBusy(bool busy) {
 void ChatSession::finishPrompt(const QString& status, const QString& error, const QString& text) {
     setBusy(false);
     Q_EMIT promptFinished(status, error, text);
+    const bool answered = turnRan_ && status == QLatin1String("completed");
     startNext();
+    if (answered && !busy_) requestSuggestion();
+}
+
+// omc's composer prediction: one side request on the chat's model, outside the conversation. The next prompt cancels it.
+void ChatSession::requestSuggestion() {
+    if (!RikuganConfig::instance().suggestNextMessage || !isOpen()) return;
+    std::weak_ptr<EventQueue> wq = events_;
+    session_->post([wq, at = suggestionFor_](OmcSession& s) {
+        s.requestAsync(QJsonObject{{"type", "predict_prompt"}}, [wq, at](const QJsonObject& r) {
+            if (auto q = wq.lock()) q->push(dump(QJsonObject{{"type", "rikugan_suggestion"}, {"at", at}, {"response", r}}));
+        });
+    });
 }
 
 void ChatSession::startNext() {
@@ -646,6 +662,13 @@ void ChatSession::drain() {
         } else if (type == QLatin1String("rikugan_state")) {
             const QJsonObject st = f.value(QStringLiteral("state")).toObject();
             if (!st.isEmpty()) onState(st);
+        } else if (type == QLatin1String("rikugan_suggestion")) {
+            if (f.value(QStringLiteral("at")).toInt() != suggestionFor_) continue;
+            const QJsonObject r = f.value(QStringLiteral("response")).toObject();
+            if (!r.value(QStringLiteral("success")).toBool() && isOpen())
+                log(QStringLiteral("Rikugan: no message suggestion: %1").arg(r.value(QStringLiteral("error")).toString()));
+            suggestion_ = r.value(QStringLiteral("data")).toObject().value(QStringLiteral("prediction")).toString();
+            Q_EMIT suggestionChanged();
         } else if (type == QLatin1String("rikugan_transcript")) {
             transcriptPending_ = false;
             Q_EMIT transcriptLoaded(f.value(QStringLiteral("messages")).toArray());
@@ -693,6 +716,7 @@ void ChatSession::drain() {
                 setBusy(false);
                 startNext();
             }
+            if (type == QLatin1String("agent_start")) turnRan_ = true;
             // Mode jobs and omc-initiated runs do not use the normal prompt's prepared room deliveries.
             if (type == QLatin1String("agent_start") && (omcRun_ || !jobDone_.empty()) && irc::enabled() && ctx_->depth == 0)
                 irc::deliverUnread(ctx_, false);

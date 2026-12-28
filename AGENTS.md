@@ -242,6 +242,10 @@ gives the front back to the chat (IDA: `jump_to` moves the view without activati
   under `.lock`, damaged lines skipped on read, posts cut at 16 KB). See Rooms below.
 - `~/.rikugan/peers/` — each running Rikugan's `<id>.json` (its presence), `<id>.lock` (held while it runs) and
   `<id>.inbox/` (messages from the others). See Rooms below.
+- `suggest_next_message` (on by default): after a prompt whose run completed, `ChatSession::requestSuggestion` asks omc for
+  its composer prediction (RPC `predict_prompt`, one side request on the chat's model, outside the conversation, at most
+  15 s). `Composer::setSuggestion` shows it in place of the placeholder while the box is empty; Tab puts it in the box
+  and nothing sends it. The chat's next run clears it, and omc cancels a request still in flight.
 - `extended_context` (on by default) is omc's `extendedContext`: a model with a long-context tier gets its largest
   window (`claude-haiku-5-5` 1M instead of 100K, `gpt-6-astra` 1.05M instead of 272K). It is written into omc's
   `config.yml` at start, and a change in Settings › Provider runs omc's `/extended-context on|off` on the service
@@ -415,8 +419,8 @@ selecting the chat's view, since the server's active view is global. They also m
   read-only) and `chatToolVisible` hides every non-`chat` Rikugan tool for that database. The system prompt gets
   `prompts/system/host_mcp.md`. omc cannot change a live session's system prompt, so `ChatSession::hostToolsChanged`
   closes idle sessions (they resume on demand, see `ChatSession::openSession`: omc's `/reload` makes a resumed session
-  send the current prompt and tools even while the provider's prompt cache holds the old ones). A busy session gets `set_host_tools` at once and closes when its
-  run ends.
+  send the current prompt and tools even while the provider's prompt cache holds the old ones). A busy session gets
+  `set_host_tools` at once and closes when its run ends.
 - Calls run through `ToolDispatcher` like every host tool, so the profile, phase gate, approval, sanitizing and
   result cap all apply. `HostMcp::call` serializes them and selects the view first. A change they make is
   recorded as not reversible.

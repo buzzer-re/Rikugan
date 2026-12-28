@@ -52,6 +52,8 @@ struct RikuganConfig {
     bool verifyFindings = true;
     // A post in a room reaches the other databases open here (their chats, or read-only agents where none is open).
     bool roomsAutoAnswer = true;
+    // After a run the chat's model guesses the user's next message (one more request); Tab puts it in the composer.
+    bool suggestNextMessage = true;
     QString verifierModel;
     QStringList disabledSkills;
     QString activeProfile = QStringLiteral("default");

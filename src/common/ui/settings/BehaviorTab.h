@@ -29,6 +29,7 @@ private:
     QSpinBox* smoothMs_ = nullptr;
     QCheckBox* verifyFindings_ = nullptr;
     QCheckBox* roomsAutoAnswer_ = nullptr;
+    QCheckBox* suggestNext_ = nullptr;
     QCheckBox* filesystem_ = nullptr;
     QCheckBox* shell_ = nullptr;
     QCheckBox* approveMutations_ = nullptr;

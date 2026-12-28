@@ -219,6 +219,7 @@ struct PanelCore::Impl {
                                  : running ? QObject::tr("Rikugan is working\u2026 Enter queues a follow-up.")
                                            : QObject::tr("Ask about %1\u2026   / for commands").arg(name.isEmpty() ? QObject::tr("this binary") : name));
         composer->setRunning(running);
+        composer->setSuggestion(c && RikuganConfig::instance().suggestNextMessage ? c->suggestion() : QString());
         header->setTitle(c ? label(c->entry()) : QObject::tr("New chat"));
         header->setChatActionsEnabled(c != nullptr);
         syncActivity();
@@ -333,6 +334,9 @@ struct PanelCore::Impl {
         ChatSession* s = c.session;
         TranscriptModel* m = c.model;
         QObject::connect(s, &ChatSession::busyChanged, q, [this, id](bool) {
+            if (id == current) syncChrome();
+        });
+        QObject::connect(s, &ChatSession::suggestionChanged, q, [this, id] {
             if (id == current) syncChrome();
         });
         QObject::connect(s, &ChatSession::queueChanged, q, [this, id](const QStringList& queued) {
@@ -836,6 +840,7 @@ struct PanelCore::Impl {
         header->setChatActionsEnabled(false);
         composer->setInputEnabled(live);
         composer->setRunning(false);
+        composer->setSuggestion({});
         composer->setQueue({});
         composer->setPlaceholder(live ? QObject::tr("Steer %1… it reads this at its next step").arg(name)
                                       : QObject::tr("%1 has finished. Back to chat returns to the conversation.").arg(name));

@@ -390,6 +390,69 @@ private Q_SLOTS:
         QVERIFY2(texts(&panel, ItemKind::Text).join('\n').contains("slow done"), qPrintable(texts(&panel, ItemKind::Text).join('\n')));
     }
 
+    // the model's guess at the next message: grey in the empty box, Tab puts it there, nothing sends it
+    void suggestedMessageFillsOnTab() {
+        rk::PanelCore panel;
+        panel.resize(420, 700);
+        panel.show();
+        panel.setDatabase(db);
+        clickTool(&panel, "New chat");
+        auto* composer = panel.findChild<rk::ui::Composer*>();
+        auto* edit = panel.findChild<rk::ui::ComposerEdit*>();
+        QVERIFY(composer && edit);
+        const QString longGuess = QStringLiteral("Rename the decryption routine and every helper it calls, then list the strings it "
+                                                 "decodes with the address of each caller");
+        panel.submitToCurrentChat("say:done predict=" + QString(longGuess).replace(' ', '~'));
+        QVERIFY(rktest::waitFor([&] { return edit->placeholderText() == longGuess; }, 30000));
+        QVERIFY(idle(&panel));
+        QVERIFY2(edit->height() > 3 * edit->fontMetrics().lineSpacing(), "the long suggestion is cut off");
+        rk::ChatSession* chat = shown(&panel)->chat();
+        const auto prompts = texts(&panel, ItemKind::User).size();
+
+        // typing hides it and Tab is then a plain key; the box emptied again offers it again
+        QTest::keyClicks(edit, "x");
+        QTest::keyClick(edit, Qt::Key_Tab);
+        QVERIFY(!composer->text().contains(longGuess));
+        composer->setText({});
+        QTest::keyClick(edit, Qt::Key_Return);  // Enter on the empty box sends nothing
+        QVERIFY(!chat->busy());
+        QTest::keyClick(edit, Qt::Key_Tab);
+        QCOMPARE(composer->text(), longGuess);
+        QTest::qWait(200);
+        QVERIFY(!chat->busy());
+        QCOMPARE(texts(&panel, ItemKind::User).size(), prompts);
+
+        // another chat has none of it, and back in the first it is still offered
+        composer->setText({});
+        clickTool(&panel, "New chat");
+        QVERIFY(edit->placeholderText() != longGuess);
+
+        // a new message ends it; with the setting off no other comes
+        rk::RikuganConfig::instance().suggestNextMessage = false;
+        const auto restore = qScopeGuard([] { rk::RikuganConfig::instance().suggestNextMessage = true; });
+        panel.submitToCurrentChat("say:again");
+        QVERIFY(rktest::waitFor([&] { return texts(&panel, ItemKind::Text).join('\n').contains("again") && idle(&panel); }, 30000));
+        QTest::qWait(500);
+        QCOMPARE(shown(&panel)->chat()->suggestion(), QString());
+    }
+
+    // a command that runs no agent turn asks for nothing, and a prompt sent at once replaces the pending guess
+    void suggestionFollowsTheLastRun() {
+        rk::PanelCore panel;
+        panel.resize(900, 700);
+        panel.show();
+        panel.setDatabase(db);
+        clickTool(&panel, "New chat");
+        auto* edit = panel.findChild<rk::ui::ComposerEdit*>();
+        panel.submitToCurrentChat("say:one SLOWPREDICT predict=stale");  // the mock takes 3 s to guess
+        QVERIFY(rktest::waitFor([&] { return texts(&panel, ItemKind::Text).join('\n').contains("one") && idle(&panel); }, 30000));
+        panel.submitToCurrentChat("say:two predict=fresh");
+        QVERIFY(rktest::waitFor([&] { return !shown(&panel)->chat()->suggestion().isEmpty(); }, 30000));
+        QCOMPARE(edit->placeholderText(), QStringLiteral("fresh"));
+        QTest::qWait(3500);
+        QCOMPARE(edit->placeholderText(), QStringLiteral("fresh"));
+    }
+
     // unsent text and images belong to their chat: another chat or another database starts with its own
     void unsentTextStaysWithItsChat() {
         auto h2 = std::make_unique<UiHost>();
