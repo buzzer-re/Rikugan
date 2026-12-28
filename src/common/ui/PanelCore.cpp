@@ -139,7 +139,8 @@ struct PanelCore::Impl {
     QString openerHost;
     PanelCore::FileOpener opener;
     QList<RecentChat> recent;
-    QString pendingDb, pendingChat;  // the recent chat being opened
+    // the recent chat being opened, for the panel that gets its database: Binary Ninja's new tab has one of its own
+    inline static QString pendingDb, pendingChat;
     // Unsent composer contents of the chats not shown, by draftKey(); the shown chat's is in the composer.
     QHash<QString, ComposerDraft> drafts;
     bool draftStashed = false;  // the composer's draft is already saved (the panel is turning to another database)

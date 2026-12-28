@@ -168,6 +168,11 @@ with the Markdown export, so omc's injected messages stay out of all three; stre
 virtualized `QListView`; its delegate paints rows from cached `QTextDocument`s. Pickers (slash, Ctrl+K, Ctrl+M,
 chat switcher) are child widgets built once and only filtered. Timers run only while a chat works.
 
+Binary Ninja's sidebar panel is one per tab (`PerTabSidebarContext`), open or closed as the user left it in that tab.
+Binary Ninja gives a new tab the state of the tab it was opened from, so `Plugin.cpp` (`newTabSidebar`) closes it for a
+file opened beside others, unless a sidebar panel opened that file. The window's first file keeps the layout Binary
+Ninja restored.
+
 Full window: the header's expand button (`PanelCore::setWindowToggle`) moves the chat into a window-sized tab
 (Binary Ninja: a tab of its own, the Rikugan sidebar closes; IDA: the dock tabbed beside the disassembly) and shows
 `ChatManager` at its right: every open database's chats (`databases::all()`), refreshed on `ChatHub::chatsChanged` /

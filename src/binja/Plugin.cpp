@@ -85,8 +85,7 @@ void installCrashGuard() {
 
 // One DbContext per open file, created when the panel first shows it (UI thread only).
 std::map<BNFileMetadata*, std::shared_ptr<rk::DbContext>> g_dbs;
-QPointer<rk::PanelCore> g_panel;  // the sidebar's panel: context-menu actions go there
-// every panel: the sidebar's, and the ones opened as a full-window tab or as a pane
+// every panel: each tab's sidebar panel, and the ones opened as a full-window tab or as a pane
 std::vector<QPointer<rk::PanelCore>> g_panels;
 // UIPluginInit got through: the commands, registered before it, run only then
 bool g_started = false;
@@ -160,6 +159,35 @@ void showLocation(const std::shared_ptr<rk::DbContext>& db, uint64_t offset) {
     });
 }
 
+// The sidebar is open or closed per tab (RikuganSidebarType). Binary Ninja gives a new tab the state of the tab it was
+// opened from, so a file opened beside others has it closed here, unless a sidebar panel opened the file (`path`).
+std::set<QString> g_openedFromSidebar;
+std::vector<QPointer<QWidget>> g_closeSidebarOn;  // new tabs whose sidebar closes when they are next in front
+
+// Later, not in the notification: Binary Ninja switches the sidebar to the new tab after telling of it.
+void settleSidebar(UIContext* ui) {
+    std::erase_if(g_closeSidebarOn, [](const QPointer<QWidget>& t) { return t.isNull(); });
+    if (g_closeSidebarOn.empty()) return;
+    QPointer<QWidget> window = ui->mainWindow();
+    QTimer::singleShot(0, rk::uiAnchor(), [window] {
+        UIContext* ui = window ? UIContext::contextForWidget(window) : nullptr;
+        if (!ui) return;
+        if (std::erase(g_closeSidebarOn, QPointer<QWidget>(ui->getCurrentTab())) == 0) return;
+        if (Sidebar* sb = ui->sidebar()) sb->deactivate(QString::fromLatin1(kSidebarName));
+    });
+}
+
+void newTabSidebar(UIContext* ui, FileContext* file) {
+    if (g_openedFromSidebar.erase(samePath(file->getFilename()))) return;
+    QWidget* mine = ui->getTabForFile(file);
+    // the window's first file has the sidebar as Binary Ninja restored it
+    bool others = false;
+    for (QWidget* tab : ui->getTabs()) others |= tab != mine && ui->getViewFrameForTab(tab);
+    if (!mine || !others) return;
+    g_closeSidebarOn.emplace_back(mine);
+    settleSidebar(ui);
+}
+
 // The panel's "Open a binary…" and recent chats: a tab already showing that database comes to the front.
 bool openInBinja(QWidget* anchor, const QString& file, const QString& dbId) {
     UIContext* ui = UIContext::contextForWidget(anchor);
@@ -171,6 +199,8 @@ bool openInBinja(QWidget* anchor, const QString& file, const QString& dbId) {
             const BinaryViewRef bv = frame ? frame->getCurrentBinaryView() : nullptr;
             if (bv && rk::binja::BnHost::storedInstanceId(*bv) == dbId) {
                 ui->activateTab(tab);
+                if (g_openedFromSidebar.erase(samePath(file)))
+                    if (Sidebar* sb = ui->sidebar()) sb->activate(QString::fromLatin1(kSidebarName));
                 return true;
             }
         }
@@ -186,8 +216,13 @@ rk::PanelCore* newPanel(QWidget* parent, const BinaryViewRef& bv) {
     layout->setContentsMargins(0, 0, 0, 0);
     auto* panel = new rk::PanelCore(parent);
     layout->addWidget(panel);
-    panel->setFileOpener(QStringLiteral("binja"),
-                         [parent](const QString& file, const QString& dbId) { return openInBinja(parent, file, dbId); });
+    panel->setFileOpener(QStringLiteral("binja"), [parent](const QString& file, const QString& dbId) {
+        const QString key = samePath(file);
+        g_openedFromSidebar.insert(key);
+        const bool opened = openInBinja(parent, file, dbId);
+        if (!opened) g_openedFromSidebar.erase(key);
+        return opened;
+    });
     if (auto db = dbFor(bv)) panel->setDatabase(db);
     QPointer<rk::PanelCore> keep = panel;
     panel->setWindowToggle(false, [keep] {
@@ -199,22 +234,33 @@ rk::PanelCore* newPanel(QWidget* parent, const BinaryViewRef& bv) {
 
 class RikuganSidebarWidget : public SidebarWidget {
 public:
-    RikuganSidebarWidget(ViewFrame* frame) : SidebarWidget(kSidebarName) {
-        panel_ = newPanel(this, frame ? frame->getCurrentBinaryView() : nullptr);
-        g_panel = panel_;
-    }
+    RikuganSidebarWidget(ViewFrame* frame) : SidebarWidget(kSidebarName), frame_(frame) { panel_ = newPanel(this, nullptr); }
 
     void notifyViewChanged(ViewFrame* frame) override {
-        const BinaryViewRef bv = frame ? frame->getCurrentBinaryView() : nullptr;
-        auto db = dbFor(bv);
+        frame_ = frame;
+        if (isVisible()) showDatabase();
+    }
+
+    // The panel turns to its tab's database. Binary Ninja makes the widget of every tab the user visits, so one that is
+    // not shown loads no chats.
+    rk::PanelCore* showDatabase() {
+        const auto db = dbFor(frame_ ? frame_->getCurrentBinaryView() : nullptr);
         if (panel_->database() != db) panel_->setDatabase(db);
+        return panel_;
     }
 
     void notifyViewLocationChanged(View*, const ViewLocation& location) override {
         showLocation(panel_->database(), location.getOffset());
     }
 
+protected:
+    void showEvent(QShowEvent* event) override {
+        SidebarWidget::showEvent(event);
+        showDatabase();
+    }
+
 private:
+    QPointer<ViewFrame> frame_;
     rk::PanelCore* panel_;
 };
 
@@ -231,7 +277,10 @@ public:
         return new WidgetPane(host, QString::fromLatin1(kSidebarName));
     }
     SidebarWidgetLocation defaultLocation() const override { return LeftContent; }
-    SidebarContextSensitivity contextSensitivity() const override { return GlobalSidebarContext; }
+    // Each tab has its own panel, open or closed as the user left it there. Binary Ninja makes a per-tab widget with no
+    // view or file (createInvalidContextWidget) and then tells it the tab's frame (notifyViewChanged).
+    SidebarContextSensitivity contextSensitivity() const override { return PerTabSidebarContext; }
+    SidebarWidget* createInvalidContextWidget() override { return new RikuganSidebarWidget(nullptr); }
 };
 
 class Notifications : public UIContextNotification {
@@ -251,6 +300,7 @@ public:
     }
     void OnAfterOpenFile(UIContext* context, FileContext* file, ViewFrame* frame) override {
         if (!frame) return;
+        newTabSidebar(context, file);
         const QString key = samePath(file->getFilename());
         // open_database's tab, raised once loaded: a chat the user was reading comes back over it
         if (auto it = g_frontWhileOpening.find(key); it != g_frontWhileOpening.end()) {
@@ -269,6 +319,7 @@ public:
         // the full-window chat manager lists it at once
         if (fullWindowTab(context)) dbFor(frame->getCurrentBinaryView());
     }
+    void OnViewChange(UIContext* context, ViewFrame*, const QString&) override { settleSidebar(context); }
     void OnAfterSaveFile(UIContext*, FileContext* file, ViewFrame*) override {
         // "Save as" moves the database: its chats are reopened from the new file
         auto it = g_dbs.find(file->getMetadata()->GetObject());
@@ -281,10 +332,13 @@ public:
     }
 };
 
-// The panel, shown (the sidebar widget is created on first activation).
+// The current tab's panel, shown (its sidebar widget is created on first activation).
 rk::PanelCore* openPanel() {
-    if (Sidebar* sb = Sidebar::current()) sb->activate(QString::fromLatin1(kSidebarName));
-    return g_panel.data();
+    Sidebar* sb = Sidebar::current();
+    if (!sb) return nullptr;
+    sb->activate(QString::fromLatin1(kSidebarName));
+    auto* w = dynamic_cast<RikuganSidebarWidget*>(sb->widget(QString::fromLatin1(kSidebarName)));
+    return w ? w->showDatabase() : nullptr;
 }
 
 rk::ActionContext actionContext(BinaryView* bv, uint64_t addr) {
@@ -331,12 +385,13 @@ void closeFullWindow(QWidget* host) {
 }
 
 // The panel in a tab of its own, as large as Binary Ninja's window, for `db` (the one `from`'s window shows), and
-// the Rikugan sidebar closes: one panel shows the chat. A tab already showing that database comes to the front.
+// the Rikugan sidebar of the tab it comes from closes: one panel shows the chat. A tab already showing that database comes to the front.
 void openFullWindow(QWidget* from, const std::shared_ptr<rk::DbContext>& db) {
     UIContext* ui = from ? UIContext::contextForWidget(from) : nullptr;
     if (!ui) ui = someWindow();
     if (!ui) return;
     registerTabs(ui);
+    if (Sidebar* sb = ui->sidebar()) sb->deactivate(QString::fromLatin1(kSidebarName));
     // one full-window tab per window: its manager reaches every database's chats
     if (QWidget* existing = fullWindowTab(ui)) {
         if (auto* panel = existing->findChild<rk::PanelCore*>(); panel && db) panel->setDatabase(db);
@@ -366,7 +421,6 @@ void openFullWindow(QWidget* from, const std::shared_ptr<rk::DbContext>& db) {
         });
         ui->createTabForWidget(QString::fromLatin1(kSidebarName), host);
     }
-    if (Sidebar* sb = ui->sidebar()) sb->deactivate(QString::fromLatin1(kSidebarName));
 }
 
 // Registered by CorePluginInit: Binary Ninja's UI builds the actions of the commands that exist when it starts, so a
