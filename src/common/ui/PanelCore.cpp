@@ -13,6 +13,7 @@
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QPushButton>
 #include <QJsonObject>
@@ -1384,6 +1385,15 @@ void PanelCore::showEvent(QShowEvent* event) {
     d->themeTimer.start();
     // a server started while the panel was hidden (Binary Ninja's MCP): look again
     d->mcpBar->recheck();
+}
+
+bool PanelCore::event(QEvent* event) {
+    if ((event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) &&
+        static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+        event->accept();
+        return true;
+    }
+    return QWidget::event(event);
 }
 
 void PanelCore::changeEvent(QEvent* event) {

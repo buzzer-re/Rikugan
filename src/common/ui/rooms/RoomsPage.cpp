@@ -110,9 +110,10 @@ RoomsPage::RoomsPage(QWidget* parent) : QWidget(parent) {
     layout->addWidget(bar);
 
     body_ = new QStackedWidget(this);
-    empty_ = new QLabel(tr("No rooms yet.\n\nA room is a shared conversation between chats of the binaries open in Binary Ninja's "
-                           "tabs. Start one with + New room and invite the chats, or an agent starts one when it posts to "
-                           "agent://#name. Each post reaches every chat in the room, and their agents answer here."),
+    empty_ = new QLabel(tr("No rooms yet.\n\nA room is a shared conversation between chats, of this binary and of those open "
+                           "in every other IDA and Binary Ninja running Rikugan on this computer. Start one with + New room "
+                           "and invite the chats, or an agent starts one when it posts to agent://#name. Each post reaches "
+                           "every chat in the room, and their agents answer here."),
                         body_);
     empty_->setObjectName(QStringLiteral("roomsEmpty"));
     empty_->setWordWrap(true);

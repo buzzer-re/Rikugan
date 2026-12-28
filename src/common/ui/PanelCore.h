@@ -43,6 +43,8 @@ public:
     void setManagerShown(bool shown);
 
 protected:
+    // Escape that nothing in the panel uses ends here: IDA closes the dock on it, with a message half typed
+    bool event(QEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void changeEvent(QEvent* event) override;  // host theme switches
 
