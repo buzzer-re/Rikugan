@@ -8,6 +8,7 @@
 #include "common/agent/Databases.h"
 #include "common/agent/DbContext.h"
 #include "common/agent/IrcBridge.h"
+#include "common/agent/Peers.h"
 #include "common/ui/transcript/TranscriptModel.h"
 #include "common/util/ModuleLifetime.h"
 
@@ -23,6 +24,9 @@ ChatHub::ChatHub(QObject* parent) : QObject(parent) {
         s->ensureOpen();
         return s->isOpen() ? s->context() : nullptr;
     });
+    // the other Rikugan processes see this one's chats and databases as they come, go and change
+    connect(this, &ChatHub::chatsChanged, this, [] { peers::changed(); });
+    connect(this, &ChatHub::databasesChanged, this, [] { peers::changed(); });
 }
 
 ChatHub& ChatHub::instance() {

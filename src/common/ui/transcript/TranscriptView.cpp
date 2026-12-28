@@ -1088,7 +1088,6 @@ private:
             else head = room.isEmpty() ? QObject::tr("\u2190 message from %1").arg(peer)
                                        : QObject::tr("\u2190 %1 in #%2").arg(peer == QLatin1String("you") ? QObject::tr("you") : peer, room);
             const QFontMetrics fm(f);
-            p->drawText(l.header, Qt::AlignLeft | Qt::AlignVCenter, fm.elidedText(head, Qt::ElideMiddle, l.header.width() * 2 / 3));
             QString facts;
             const int reached = it.payload.value(QLatin1String("reached")).toInt(-1);
             const int missed = int(it.payload.value(QLatin1String("unreachable")).toArray().size());
@@ -1098,6 +1097,12 @@ private:
                                      : QObject::tr("no chat reached");
             if (out && missed) facts += QStringLiteral("  \u00b7  ") + QObject::tr("%n not reached", nullptr, missed);
             if (!room.isEmpty()) facts += (facts.isEmpty() ? QString() : QStringLiteral("  \u00b7  ")) + QObject::tr("open room");
+            // the facts take at most half the header, the title the rest: in a narrow panel both are cut, never overlap
+            const QFontMetrics fsm(t.uiSmall);
+            const int gap = 10;
+            facts = fsm.elidedText(facts, Qt::ElideRight, l.header.width() / 2);
+            const int factsWidth = facts.isEmpty() ? 0 : fsm.horizontalAdvance(facts) + gap;
+            p->drawText(l.header, Qt::AlignLeft | Qt::AlignVCenter, fm.elidedText(head, Qt::ElideMiddle, std::max(0, l.header.width() - factsWidth)));
             p->setFont(t.uiSmall);
             p->setPen(t.fg3);
             p->drawText(l.header, Qt::AlignRight | Qt::AlignVCenter, facts);

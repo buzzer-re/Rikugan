@@ -84,6 +84,9 @@ public:
     // ---- worker only ----
     // Sends `cmd` with a fresh "id" and waits for its response; {"success":false,"error":...} on timeout.
     QJsonObject request(QJsonObject cmd, int timeoutMs = 60000);
+    // Sends `cmd` now and returns; `done` gets the response on a helper thread. For a command omc answers from a thread
+    // of its own (predict_prompt), so the worker stays free for the next prompt.
+    void requestAsync(const QJsonObject& cmd, std::function<void(const QJsonObject&)> done);
     // A prompt to completion: prompt -> prompt_result -> get_last_assistant_text. In goal mode, until the goal's
     // continuation turns settle (session_settled).
     PromptOutcome prompt(const QString& text, const QJsonArray& images = {});
@@ -110,6 +113,8 @@ public:
 
 private:
     OmcSession(OmcOptions opts, std::shared_ptr<OmcListener> listener);
+    std::string sendRequest(QJsonObject cmd);  // its id, for awaitResponse
+    QJsonObject awaitResponse(const std::string& id, const QString& type, int timeoutMs);
     static void onEvent(void* ud, const char* json);
     static char* onFilterResult(void* ud, const char* tool, const char* text);
     void handleEvent(const char* json);

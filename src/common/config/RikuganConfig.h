@@ -31,6 +31,9 @@ struct RikuganConfig {
     bool useOmcLogins = false;
     bool useExternalLogins = false;  // Claude Code's and Codex's logins (ExternalLogins.h)
     bool discoverLocalModels = false;
+    // Each model's full advertised context window (omc's extendedContext), not its standard one: a model with a
+    // long-context tier gets the larger window.
+    bool extendedContext = true;
     // Disk and shell tools ask once per chat (Permissions.h) unless these are on: then every chat runs them freely.
     bool autoAllowFiles = false;     // read, write, edit
     bool autoAllowCommands = false;  // bash
@@ -49,6 +52,8 @@ struct RikuganConfig {
     bool verifyFindings = true;
     // A post in a room reaches the other databases open here (their chats, or read-only agents where none is open).
     bool roomsAutoAnswer = true;
+    // After a run the chat's model guesses the user's next message (one more request); Tab puts it in the composer.
+    bool suggestNextMessage = true;
     QString verifierModel;
     QStringList disabledSkills;
     QString activeProfile = QStringLiteral("default");

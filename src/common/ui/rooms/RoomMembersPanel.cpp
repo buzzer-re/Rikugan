@@ -22,6 +22,8 @@ constexpr int kAvatar = 30;
 constexpr int kIndexRole = Qt::UserRole;  // members_ index; -1 for you
 
 bool canOpen(irc::MemberState s) { return s != irc::MemberState::DatabaseClosed && s != irc::MemberState::Deleted; }
+// A chat this process can show: not one of another Rikugan's (another IDA, a Binary Ninja), which lives in that app.
+bool canOpen(const RoomMember& m, irc::MemberState s) { return canOpen(s) && irc::hostOf(m.db).isEmpty(); }
 
 }  // namespace
 
@@ -79,6 +81,9 @@ void RoomMembersPanel::setRoom(const RoomInfo* room) {
             if (const std::shared_ptr<DbContext> db = databases::find(m.db); db && db->dbId == m.db) {
                 m.address = irc::databaseAddress(*db);
                 if (const ChatEntry* e = db->chats->find(m.chat)) m.title = e->title;
+            } else if (const std::optional<RoomMember> now = irc::memberOf(m.db, m.chat)) {
+                m.address = now->address;  // open in another Rikugan: as that process publishes it
+                m.title = now->title;
             }
             members_ << m;
         }
@@ -138,7 +143,8 @@ void RoomMembersPanel::addMemberRow(const RoomMember& m, int index) {
     const MemberStateLook look = memberStateLook(state);
     const int waiting = state == irc::MemberState::Deleted ? 0 : RoomStore::instance().unreadCount(room_, m);
     const QString title = m.title.isEmpty() ? tr("Untitled chat") : m.title;
-    const QString where = title + QStringLiteral(" \u00b7 ") + m.address;
+    const QString host = irc::hostOf(m.db);  // another Rikugan's chat: the app it is in
+    const QString where = title + QStringLiteral(" \u00b7 ") + m.address + (host.isEmpty() ? QString() : QStringLiteral(" \u00b7 ") + host);
     const QString waitingText = waiting > 0 ? tr("%1 waiting").arg(waiting) : QString();
 
     auto* item = new QListWidgetItem(list_);
@@ -150,7 +156,8 @@ void RoomMembersPanel::addMemberRow(const RoomMember& m, int index) {
     if (waiting > 0)
         tip += QLatin1Char('\n') + (waiting == 1 ? tr("1 room message not given to it yet") : tr("%1 room messages not given to it yet").arg(waiting)) +
                tr(": it gets them when its session opens or its next run starts.");
-    if (canOpen(state)) tip += QLatin1Char('\n') + tr("Double-click to open the chat; right-click for more.");
+    if (canOpen(m, state)) tip += QLatin1Char('\n') + tr("Double-click to open the chat; right-click for more.");
+    else if (!host.isEmpty()) tip += QLatin1Char('\n') + tr("Its chat is open in %1.").arg(host);
     item->setToolTip(tip);
 
     auto* w = new QWidget;
@@ -211,7 +218,7 @@ const RoomMember* RoomMembersPanel::memberAt(const QListWidgetItem* item) const 
 
 void RoomMembersPanel::open(const QListWidgetItem* item) {
     const RoomMember* m = memberAt(item);
-    if (m && canOpen(irc::stateOf(*m))) Q_EMIT openChatRequested(m->db, m->chat);
+    if (m && canOpen(*m, irc::stateOf(*m))) Q_EMIT openChatRequested(m->db, m->chat);
 }
 
 void RoomMembersPanel::showMenu(const QPoint& pos) {
@@ -226,8 +233,9 @@ void RoomMembersPanel::showMenu(const QPoint& pos) {
     QAction* open = menu->addAction(tr("Open chat"));
     open->setObjectName(QStringLiteral("roomsMemberOpen"));
     const irc::MemberState state = irc::stateOf(member);
-    open->setEnabled(canOpen(state));
-    if (!canOpen(state)) open->setText(tr("Open chat (%1)").arg(memberStateLook(state).word.toLower()));
+    open->setEnabled(canOpen(member, state));
+    if (const QString host = irc::hostOf(member.db); !host.isEmpty()) open->setText(tr("Open chat (in %1)").arg(host));
+    else if (!canOpen(state)) open->setText(tr("Open chat (%1)").arg(memberStateLook(state).word.toLower()));
     connect(open, &QAction::triggered, this, [this, member] { Q_EMIT openChatRequested(member.db, member.chat); });
     menu->addSeparator();
     QAction* remove = menu->addAction(tr("Remove from room\u2026"));

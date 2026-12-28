@@ -91,6 +91,14 @@ BehaviorTab::BehaviorTab(const RikuganConfig& cfg, QWidget* parent) : QWidget(pa
     connect(smoothStreaming_, &QCheckBox::toggled, smoothMs_, &QSpinBox::setEnabled);
     form->addRow(smoothRow);
 
+    suggestNext_ = new QCheckBox(tr("Suggest the next message"));
+    suggestNext_->setObjectName(QStringLiteral("suggestNext"));
+    suggestNext_->setChecked(cfg.suggestNextMessage);
+    suggestNext_->setToolTip(tr("When the agent finishes, the chat's model guesses what you may ask next and the empty message "
+                                "box shows it in grey. Tab puts it in the box; nothing is sent until you press Enter. Each "
+                                "guess is one more model request."));
+    form->addRow(suggestNext_);
+
     verifyFindings_ = new QCheckBox(tr("Check each finding with a separate read-only agent"));
     verifyFindings_->setObjectName(QStringLiteral("verifyFindings"));
     verifyFindings_->setChecked(cfg.verifyFindings);
@@ -107,7 +115,7 @@ BehaviorTab::BehaviorTab(const RikuganConfig& cfg, QWidget* parent) : QWidget(pa
                                     "a model run. Off, posts stay in the room. Direct messages to a chat or a database are "
                                     "always delivered."));
     form->addRow(roomsAutoAnswer_);
-    roomsAutoAnswer_->setVisible(irc::enabled());  // rooms need several databases in one host
+    roomsAutoAnswer_->setVisible(irc::enabled());  // rooms: Binary Ninja's tabs, and every Rikugan app on this machine
 
     filesystem_ = new QCheckBox(tr("Allow file access without asking (read, write, edit)"));
     filesystem_->setChecked(cfg.autoAllowFiles);
@@ -203,6 +211,7 @@ void BehaviorTab::apply(RikuganConfig& c) const {
     c.smoothStreamingMs = smoothMs_->value();
     c.verifyFindings = verifyFindings_->isChecked();
     c.roomsAutoAnswer = roomsAutoAnswer_->isChecked();
+    c.suggestNextMessage = suggestNext_->isChecked();
     c.autoAllowFiles = filesystem_->isChecked();
     c.autoAllowCommands = shell_->isChecked();
     c.approveMutations = approveMutations_->isChecked();

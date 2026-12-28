@@ -56,7 +56,13 @@ ComposerEdit::ComposerEdit(QWidget* parent) : QPlainTextEdit(parent) {
 
 void ComposerEdit::syncHeight() {
     // QPlainTextDocumentLayout's height is in lines
-    const int docLines = int(document()->size().height());
+    int docLines = int(document()->size().height());
+    // the placeholder (a suggested message can be long) wraps in the empty editor, as Qt paints it
+    if (document()->isEmpty() && !placeholderText().isEmpty()) {
+        const QRect room(0, 0, viewport()->width() - int(document()->documentMargin()), 1 << 20);
+        const int h = fontMetrics().boundingRect(room, Qt::AlignTop | Qt::TextWordWrap, placeholderText()).height();
+        docLines = std::clamp((h + fontMetrics().lineSpacing() - 1) / fontMetrics().lineSpacing(), docLines, kMaxLines);
+    }
     const int lines = std::clamp(docLines, kMinLines, kMaxLines);
     const int h = lines * fontMetrics().lineSpacing() + int(document()->documentMargin() * 2) + 2 * frameWidth() + 6;
     setVerticalScrollBarPolicy(docLines > kMaxLines ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
@@ -276,6 +282,10 @@ Composer::Composer(QWidget* parent) : QFrame(parent) {
             *handled = mention_->handleKey(key);
             // Enter on a greyed mention takes nothing, and must not send the message either
             if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Tab) *handled = true;
+        }
+        if (!*handled && key == Qt::Key_Tab && suggesting() && edit_->document()->isEmpty()) {
+            *handled = true;
+            edit_->insertPlainText(suggestion_);
         }
         if (!*handled && key == Qt::Key_Escape && running_) {
             *handled = true;
@@ -790,18 +800,34 @@ void Composer::rebuildImages() {
 void Composer::setRunning(bool running) {
     if (running_ == running) return;
     running_ = running;
+    syncPlaceholder();
     syncButton();
 }
 
 void Composer::setInputEnabled(bool enabled) {
     enabled_ = enabled;
     edit_->setReadOnly(!enabled);
+    syncPlaceholder();
     syncButton();
 }
 
 void Composer::setPlaceholder(const QString& text) {
+    placeholder_ = text;
+    syncPlaceholder();
+}
+
+void Composer::setSuggestion(const QString& text) {
+    if (suggestion_ == text) return;
+    suggestion_ = text;
+    syncPlaceholder();
+    syncButton();
+}
+
+void Composer::syncPlaceholder() {
+    const QString& text = suggesting() ? suggestion_ : placeholder_;
     if (edit_->placeholderText() == text) return;
     edit_->setPlaceholderText(text);
+    edit_->syncHeight();
     edit_->viewport()->update();  // QPlainTextEdit does not repaint a changed placeholder while it has focus
 }
 
@@ -906,6 +932,7 @@ void Composer::syncButton() {
     send_->style()->polish(send_);
     hint_->setText(!enabled_ ? QString()  // the placeholder says why
                    : running_ ? tr("typing queues a message")
+                   : suggesting() && edit_->document()->isEmpty() ? tr("Tab to use")
                               : tr("\u21B5 send \u00b7 \u21E7\u21B5 newline \u00b7 / commands \u00b7 paste images"));
 }
 

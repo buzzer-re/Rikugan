@@ -13,6 +13,7 @@
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QPushButton>
 #include <QJsonObject>
@@ -138,7 +139,8 @@ struct PanelCore::Impl {
     QString openerHost;
     PanelCore::FileOpener opener;
     QList<RecentChat> recent;
-    QString pendingDb, pendingChat;  // the recent chat being opened
+    // the recent chat being opened, for the panel that gets its database: Binary Ninja's new tab has one of its own
+    inline static QString pendingDb, pendingChat;
     // Unsent composer contents of the chats not shown, by draftKey(); the shown chat's is in the composer.
     QHash<QString, ComposerDraft> drafts;
     bool draftStashed = false;  // the composer's draft is already saved (the panel is turning to another database)
@@ -217,6 +219,7 @@ struct PanelCore::Impl {
                                  : running ? QObject::tr("Rikugan is working\u2026 Enter queues a follow-up.")
                                            : QObject::tr("Ask about %1\u2026   / for commands").arg(name.isEmpty() ? QObject::tr("this binary") : name));
         composer->setRunning(running);
+        composer->setSuggestion(c && RikuganConfig::instance().suggestNextMessage ? c->suggestion() : QString());
         header->setTitle(c ? label(c->entry()) : QObject::tr("New chat"));
         header->setChatActionsEnabled(c != nullptr);
         syncActivity();
@@ -331,6 +334,9 @@ struct PanelCore::Impl {
         ChatSession* s = c.session;
         TranscriptModel* m = c.model;
         QObject::connect(s, &ChatSession::busyChanged, q, [this, id](bool) {
+            if (id == current) syncChrome();
+        });
+        QObject::connect(s, &ChatSession::suggestionChanged, q, [this, id] {
             if (id == current) syncChrome();
         });
         QObject::connect(s, &ChatSession::queueChanged, q, [this, id](const QStringList& queued) {
@@ -834,6 +840,7 @@ struct PanelCore::Impl {
         header->setChatActionsEnabled(false);
         composer->setInputEnabled(live);
         composer->setRunning(false);
+        composer->setSuggestion({});
         composer->setQueue({});
         composer->setPlaceholder(live ? QObject::tr("Steer %1… it reads this at its next step").arg(name)
                                       : QObject::tr("%1 has finished. Back to chat returns to the conversation.").arg(name));
@@ -1384,6 +1391,15 @@ void PanelCore::showEvent(QShowEvent* event) {
     d->themeTimer.start();
     // a server started while the panel was hidden (Binary Ninja's MCP): look again
     d->mcpBar->recheck();
+}
+
+bool PanelCore::event(QEvent* event) {
+    if ((event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) &&
+        static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+        event->accept();
+        return true;
+    }
+    return QWidget::event(event);
 }
 
 void PanelCore::changeEvent(QEvent* event) {

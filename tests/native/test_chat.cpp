@@ -7,12 +7,14 @@
 #include <QtTest>
 
 #include "FakeHost.h"
+#include "ScriptedMock.h"
 #include "TestEnv.h"
 #include "common/agent/ChatSession.h"
 #include "common/agent/CommandRouter.h"
 #include "common/agent/DbContext.h"
 #include "common/agent/Subagents.h"
 #include "common/config/RikuganConfig.h"
+#include "common/util/Files.h"
 #include "common/omc/AgentHome.h"
 #include "common/omc/OmcSession.h"
 #include "common/tools/MutationLog.h"
@@ -369,6 +371,36 @@ private Q_SLOTS:
         QVERIFY(rktest::waitFor([&] { return spy.count() > 0; }, 10000));
         const QJsonArray msgs = spy.at(0).at(0).toJsonArray();
         QVERIFY(msgs.size() >= 2);
+    }
+
+    // A session that reopens sends the current system prompt and tools, also while the provider's prompt cache holds the
+    // ones it sent before (omc would keep those to save the cache), and the chat shows nothing of it.
+    void reopenedSessionTakesTheCurrentPromptAndTools() {
+        rktest::ScriptedMock mock;
+        QVERIFY(mock.start(dir.path()));
+        rk::RikuganConfig& cfg = rk::RikuganConfig::instance();
+        const QString model = std::exchange(cfg.model, QString::fromLatin1(rktest::ScriptedMock::kModel));
+        const auto restore = qScopeGuard([&] {
+            cfg.model = model;
+            QFile::remove(db->memoryPath());
+        });
+        auto chat = newChat();
+        QStringList shown;
+        QObject::connect(chat.get(), &rk::ChatSession::frame, [&](const QJsonObject& f) {
+            if (f.value("type").toString() == QLatin1String("command_output")) shown << f.value("text").toString();
+        });
+        QCOMPARE(run(*chat, "knows:kestrel-memo").text, QStringLiteral("no"));
+        QVERIFY(rk::writeFileAtomic(db->memoryPath(), "- kestrel-memo: the config key is XORed\n"));
+        chat->settingsChanged();
+        QVERIFY(!chat->isOpen());
+        QCOMPARE(run(*chat, "knows:kestrel-memo").text, QStringLiteral("yes"));
+
+        QCOMPARE(run(*chat, "knows:late_kestrel_tool").text, QStringLiteral("no"));
+        db->registry.add(rk::ToolSpec{"late_kestrel_tool", "test", "Added while the chat was open.", {}, 0, 20000,
+                                      [](rk::ToolCall&) { return rk::ToolResult::ok("ok"); }});
+        chat->hostToolsChanged();
+        QCOMPARE(run(*chat, "knows:late_kestrel_tool").text, QStringLiteral("yes"));
+        QVERIFY2(shown.isEmpty(), qPrintable(shown.join('\n')));
     }
 };
 RK_TEST(ChatTest)

@@ -16,10 +16,12 @@
 #include <QRegularExpression>
 #include <QSet>
 
+#include "common/agent/ChangeNotifier.h"
 #include "common/agent/ChatContext.h"
 #include "common/agent/ChatIndex.h"
 #include "common/agent/Databases.h"
 #include "common/agent/DbContext.h"
+#include "common/agent/Peers.h"
 #include "common/config/RikuganConfig.h"
 #include "common/host/Host.h"
 #include "common/omc/OmcSession.h"
@@ -76,14 +78,51 @@ QString baseName(const DbContext& db) {
     return s.isEmpty() ? QStringLiteral("database") : s.left(80);
 }
 
-QString addressIn(const DbContext& db, const Dbs& all) {
-    const QString base = baseName(db);
+// A database of this process or of another Rikugan on the machine (peers), as the addresses are counted.
+struct DbRef {
+    QString id, base;
+    qint64 openedAt = 0;
+    QString peer;  // the other process holding it; empty for this one's
+};
+
+// Every open database of every Rikugan process, in the order all of them agree on (when each opened, then its id), so a
+// database has the same address everywhere. A database open here and elsewhere counts once, as this process's.
+std::vector<DbRef> everyDatabase(const Dbs& local) {
+    std::vector<DbRef> out;
+    QSet<QString> seen;
+    for (const std::shared_ptr<DbContext>& d : local) {
+        out.push_back({d->dbId, baseName(*d), databases::openedAt(d->dbId), {}});
+        seen.insert(d->dbId);
+    }
+    for (const peers::Peer& p : peers::others())
+        for (const peers::Database& d : p.databases)
+            if (!seen.contains(d.id)) {
+                out.push_back({d.id, d.base, d.openedAt, p.id});
+                seen.insert(d.id);
+            }
+    std::stable_sort(out.begin(), out.end(), [](const DbRef& a, const DbRef& b) {
+        return a.openedAt != b.openedAt ? a.openedAt < b.openedAt : a.id < b.id;
+    });
+    return out;
+}
+
+// A database's address among `all`: its file name, "-2", "-3" ... after the earlier ones with the same name.
+QString addressAmong(const QString& dbId, const std::vector<DbRef>& all) {
+    QString base;
+    for (const DbRef& d : all)
+        if (d.id == dbId) base = d.base;
+    if (base.isEmpty()) return {};
     int before = 0;
-    for (const auto& d : all) {
-        if (d.get() == &db) break;
-        if (baseName(*d).compare(base, Qt::CaseInsensitive) == 0) ++before;
+    for (const DbRef& d : all) {
+        if (d.id == dbId) break;
+        if (d.base.compare(base, Qt::CaseInsensitive) == 0) ++before;
     }
     return before ? QStringLiteral("%1-%2").arg(base).arg(before + 1) : base;
+}
+
+QString addressIn(const DbContext& db, const Dbs& all) {
+    const QString a = addressAmong(db.dbId, everyDatabase(all));
+    return a.isEmpty() ? baseName(db) : a;
 }
 
 // Messages from other chats are data from other binaries: markers stripped before they reach a model.
@@ -104,7 +143,8 @@ struct Registry {
     // first message back to that sender answers the post, so it goes into the room too.
     struct Pending {
         QString room, postId;
-        std::weak_ptr<ChatContext> asker;  // the chat that posted (none for the user's posts)
+        std::weak_ptr<ChatContext> asker;  // the chat that posted, when it is this process's (none for the user's posts)
+        QString askerDb, askerChat;        // the chat that posted, wherever it is (empty for the user's posts)
     };
     std::map<std::pair<const ChatContext*, QString>, Pending> replies;
     // The rooms a chat is writing an answer in: a room message woke it, and it has not posted there since. It shows as
@@ -200,13 +240,17 @@ const char* const kAnimals[] = {"badger", "beaver", "bison",  "crane",   "falcon
                                 "orca",   "osprey", "otter",  "owl",     "panda",  "puffin", "quail", "raven",  "robin",  "seal",
                                 "shrike", "sparrow", "stoat", "swan",    "tapir",  "tern",   "viper", "walrus", "wren",   "yak"};
 
-// A handle no chat of the open databases, no attached chat and no room member has. UI thread.
+// A handle no chat of the open databases (here or in another Rikugan), no attached chat and no room member has. UI
+// thread.
 QString freshHandle() {
     QSet<QString> taken = RoomStore::instance().memberNames();
     for (const std::shared_ptr<DbContext>& db : databases::all())
         for (const ChatEntry& e : db->chats->chats())
             if (!e.handle.isEmpty()) taken.insert(e.handle.toLower());
     for (const std::shared_ptr<ChatContext>& c : liveChats()) taken.insert(c->handle().toLower());
+    for (const peers::Peer& p : peers::others())
+        for (const peers::Chat& c : p.chats)
+            if (!c.handle.isEmpty()) taken.insert(c.handle.toLower());
     QRandomGenerator* rnd = QRandomGenerator::global();
     const QString base = QStringLiteral("%1-%2").arg(QLatin1String(kAdjectives[rnd->bounded(int(std::size(kAdjectives)))]),
                                                     QLatin1String(kAnimals[rnd->bounded(int(std::size(kAnimals)))]));
@@ -275,7 +319,10 @@ void setAnswering(const ChatContext* chat, const QString& room, bool on) {
             if (it->second.empty()) r.answering.erase(it);
         }
     }
-    if (changed) RoomStore::instance().changed(room);
+    if (changed) {
+        RoomStore::instance().changed(room);
+        peers::changed();  // the other Rikugan processes show it typing there, or no longer
+    }
 }
 
 // Ends every answer `chat` was writing (its run ended, its session closed) and redraws those rooms.
@@ -290,6 +337,7 @@ void dropAnswering(const ChatContext* chat) {
         }
     }
     for (const QString& room : rooms) RoomStore::instance().changed(room);
+    if (!rooms.empty()) peers::changed();
 }
 
 std::mutex& pumpMutex() {
@@ -297,12 +345,18 @@ std::mutex& pumpMutex() {
     return *m;
 }
 
-// The chat that posted `m`, while its session is open (an answer goes back to it).
-std::weak_ptr<ChatContext> senderOf(const RoomInfo& room, const RoomMessage& m) {
-    if (m.fromChat.isEmpty()) return {};
+// The chat that posted `m` (an answer goes back to it): this process's open chat, and its member identity wherever it
+// is. Empty for the user's posts.
+Registry::Pending senderOf(const RoomInfo& room, const RoomMessage& m) {
+    Registry::Pending p{room.id, m.id, {}, {}, {}};
+    if (m.fromChat.isEmpty()) return p;
     for (const RoomMember& x : room.members)
-        if (x.chat == m.fromChat) return liveChat(x.db, x.chat);
-    return {};
+        if (x.chat == m.fromChat) {
+            p.asker = liveChat(x.db, x.chat);
+            p.askerDb = x.db;
+            p.askerChat = x.chat;
+        }
+    return p;
 }
 
 QString senderName(const RoomMessage& m) { return m.from == QLatin1String("you") ? QStringLiteral("user") : m.from; }
@@ -343,11 +397,11 @@ void recordDelivery(const ChatContext& c, const irc::PreparedUnread::Delivery& d
     for (qsizetype i = delivery.first; i < delivery.unread.size(); ++i) {
         const RoomMessage& m = delivery.unread[i];
         card(c, "in", delivery.room.id, m.from, m.body);
-        const std::weak_ptr<ChatContext> poster = senderOf(delivery.room, m);  // takes the registry's lock itself
+        const Registry::Pending poster = senderOf(delivery.room, m);  // takes the registry's lock itself
         Registry& r = registry();
         std::lock_guard<std::mutex> g(r.mu);
         if (std::ranges::none_of(r.chats, [&](const auto& w) { return w.lock().get() == &c; })) continue;
-        r.replies[{&c, senderName(m).toLower()}] = Registry::Pending{delivery.room.id, m.id, poster};
+        r.replies[{&c, senderName(m).toLower()}] = poster;
         r.roomOf[&c] = delivery.room.id;
     }
     RoomStore::instance().markDelivered(delivery.room.id, c.dbId, c.chatId, delivery.unread.last().ts);
@@ -394,8 +448,8 @@ void pump(const std::shared_ptr<ChatContext>& c, bool mayWake) {
 // messages go to it as it opens). A post that names members (`@handle`, `mentioned`) wakes only them: the others read
 // it at their next run. A post from a run kMaxWakeDepth messages from the user wakes no idle chat: those get it at
 // their next run. A chat whose database is closed gets it when that database and the chat open again. UI thread.
-irc::Reach spread(const QList<RoomMember>& members, const QStringList& mentioned, const std::shared_ptr<ChatContext>& sender,
-                  bool mayWake) {
+irc::Reach spread(const QString& room, const QList<RoomMember>& members, const QStringList& mentioned,
+                  const std::shared_ptr<ChatContext>& sender, bool mayWake) {
     irc::Reach out;
     if (!RikuganConfig::instance().roomsAutoAnswer) {
         out.off = true;
@@ -408,6 +462,21 @@ irc::Reach spread(const QList<RoomMember>& members, const QStringList& mentioned
         if (sender && m.db == sender->dbId && m.chat == sender->chatId) continue;
         const std::shared_ptr<DbContext> db = databases::find(m.db);
         if (!db || db->dbId != m.db) {
+            // another Rikugan on this machine has it open: that process gives it the room's messages, by the same rules
+            if (const std::optional<peers::Peer> p = peers::ownerOf(m.db)) {
+                const peers::Chat* pc = p->chat(m.db, m.chat);
+                if (!pc) {
+                    out.unreachable << QStringLiteral("%1 (its chat was deleted)").arg(m.name);
+                    continue;
+                }
+                const bool working = pc->state == QLatin1String("running");
+                if ((working || wake) &&
+                    peers::send(p->id, QJsonObject{{"kind", "deliver"}, {"room", room}, {"db", m.db}, {"chat", m.chat}, {"wake", wake}}))
+                    out.reached << m.name;
+                else
+                    out.waiting << later;
+                continue;
+            }
             out.waiting << QStringLiteral("%1 (%2 is not open)").arg(m.name, m.address);
             continue;
         }
@@ -510,7 +579,7 @@ Routed toRoom(const std::shared_ptr<ChatContext>& chat, const QString& room, con
     const bool mayWake = canWake(*chat);
     irc::Reach reach;
     if (!progress)
-        reach = onUi(*chat, [&] { return spread(info->members, RoomStore::mentions(posted->body, *info), chat, mayWake); })
+        reach = onUi(*chat, [&] { return spread(posted->room, info->members, RoomStore::mentions(posted->body, *info), chat, mayWake); })
                     .value_or(irc::Reach{});
     card(*chat, "out", posted->room, {}, posted->body, int(reach.reached.size()), reach.unreachable + reach.waiting);
 
@@ -579,6 +648,15 @@ std::optional<Routed> answerInRoom(const std::shared_ptr<ChatContext>& chat, con
     if (asker && (asker->running || canWake(*chat))) {
         delivered = deliver(*asker, me, QStringLiteral("[#%1] %2").arg(posted->room, clean(posted->body)), false, chat->runDepth);
         if (delivered) card(*asker, "in", posted->room, me, posted->body);
+    } else if (!asker && !pending->askerDb.isEmpty() && !databases::find(pending->askerDb)) {
+        // the asker is in another Rikugan: its process gives it the room's answer, waking it under the same guard
+        if (const std::optional<peers::Peer> p = peers::ownerOf(pending->askerDb)) {
+            const peers::Chat* pc = p->chat(pending->askerDb, pending->askerChat);
+            const bool wake = canWake(*chat);
+            if (pc && (pc->state == QLatin1String("running") || wake))
+                delivered = peers::send(p->id, QJsonObject{{"kind", "deliver"}, {"room", posted->room}, {"db", pending->askerDb},
+                                                           {"chat", pending->askerChat}, {"wake", wake}});
+        }
     }
     releaseOnUi(std::move(asker));
     return Routed{true, delivered ? QStringLiteral("Answered %1's post in #%2; %1 got the answer too.").arg(to, posted->room)
@@ -619,6 +697,33 @@ QString mirrorInRoom(const std::shared_ptr<ChatContext>& from, const std::shared
     return room;
 }
 
+// The same for a recipient in another Rikugan process (by its database and chat): the room shows the message; that
+// process marks its recipient's conversation (the room is sent along with the message).
+QString mirrorToMember(const std::shared_ptr<ChatContext>& from, const QString& toDb, const QString& toChat, const QString& body) {
+    QString room;
+    {
+        Registry& r = registry();
+        std::lock_guard<std::mutex> g(r.mu);
+        if (const auto it = r.roomOf.find(from.get()); it != r.roomOf.end()) room = it->second;
+    }
+    if (room.isEmpty()) return {};
+    const std::optional<RoomInfo> info = RoomStore::instance().room(room);
+    const RoomMember* a = info ? info->member(from->dbId, from->chatId) : nullptr;
+    const RoomMember* b = info ? info->member(toDb, toChat) : nullptr;
+    if (!a || !b) return {};
+    RoomMessage m;
+    m.room = room;
+    m.type = QStringLiteral("direct");
+    m.from = a->name;
+    m.fromChat = from->chatId;
+    m.to = b->name;
+    m.body = body;
+    QString error;
+    setAnswering(from.get(), room, false);  // what it says shows in the room
+    if (!RoomStore::instance().post(m, &error)) return {};
+    return room;
+}
+
 // A direct message: to a chat by its handle, or to one chat of a database by its address. The target chat opens when
 // its session is closed.
 Routed toPeer(const std::shared_ptr<ChatContext>& chat, const QString& to, const QString& body, bool progress,
@@ -635,6 +740,8 @@ Routed toPeer(const std::shared_ptr<ChatContext>& chat, const QString& to, const
         QString error;
         bool database = false;
         bool asleep = false;  // idle, and this run cannot wake it
+        // in another Rikugan process: that process delivers it
+        QString peer, peerHost, remoteDb, remoteChat;
     };
     const bool mayWake = canWake(*chat);
     const std::optional<Target> found = onUi(*chat, [&]() -> Target {
@@ -657,9 +764,47 @@ Routed toPeer(const std::shared_ptr<ChatContext>& chat, const QString& to, const
                         t.name = e.handle;
                     }
         if (!db) {
+            // a database or chat of another Rikugan on this machine
+            const std::vector<DbRef> every = everyDatabase(dbs);
+            for (const DbRef& d : every)
+                if (!d.peer.isEmpty() && addressAmong(d.id, every).compare(to, Qt::CaseInsensitive) == 0) {
+                    t.peer = d.peer;
+                    t.remoteDb = d.id;
+                    t.database = true;
+                    t.name = addressAmong(d.id, every);
+                }
+            if (t.peer.isEmpty())
+                for (const peers::Peer& p : peers::others())
+                    for (const peers::Chat& c : p.chats)
+                        if (!c.handle.isEmpty() && c.handle.compare(to, Qt::CaseInsensitive) == 0) {
+                            t.peer = p.id;
+                            t.remoteDb = c.db;
+                            t.remoteChat = c.chat;
+                            t.name = c.handle;
+                        }
+            if (!t.peer.isEmpty()) {
+                bool working = false;
+                for (const peers::Peer& p : peers::others()) {
+                    if (p.id != t.peer) continue;
+                    t.peerHost = peers::hostLabel(p.host);
+                    for (const peers::Chat& c : p.chats)
+                        if (c.db == t.remoteDb && (t.database || c.chat == t.remoteChat) && c.state == QLatin1String("running"))
+                            working = true;
+                }
+                if (t.database) {
+                    Registry& r = registry();
+                    std::lock_guard<std::mutex> g(r.mu);
+                    r.askers[{chat->db->dbId, t.remoteDb}] = chat;  // its reply comes back to this chat
+                    t.me = addressIn(*chat->db, dbs);
+                } else {
+                    t.me = irc::memberOf(*chat).name;
+                }
+                if (!working && !mayWake && !progress) t.asleep = true;
+                return t;
+            }
             QStringList names;
-            for (const std::shared_ptr<DbContext>& d : dbs)
-                if (d != chat->db) names << addressIn(*d, dbs);
+            for (const DbRef& d : every)
+                if (d.id != chat->db->dbId) names << addressAmong(d.id, every);
             t.error = QStringLiteral("Failed: no open database, chat or room is named \"%1\". Rooms start with #; list_rooms lists "
                                      "the chats' handles. %2")
                           .arg(to, names.isEmpty() ? QStringLiteral("No other database is open.")
@@ -703,6 +848,27 @@ Routed toPeer(const std::shared_ptr<ChatContext>& chat, const QString& to, const
     if (found->chat) keep.push_back(found->chat);
     if (!found->error.isEmpty()) return {false, found->error};
     const QString& name = found->name;
+    if (!found->peer.isEmpty()) {
+        if (found->asleep)
+            return {false, QStringLiteral("Not delivered: %1's chat is idle, and this run is the end of a chain of %2 messages from "
+                                          "the user, so it cannot start another. Post it in a room, where %1 reads it when it next "
+                                          "runs.")
+                               .arg(name)
+                               .arg(int(chat->runDepth))};
+        const QString room = progress || found->database ? QString() : mirrorToMember(chat, found->remoteDb, found->remoteChat, body);
+        const QJsonObject msg{{"kind", "direct"},     {"from", found->me},       {"fromDb", chat->dbId},
+                              {"db", found->remoteDb}, {"chat", found->remoteChat}, {"database", found->database},
+                              {"body", body},          {"hop", int(chat->runDepth)}, {"wake", canWake(*chat)},
+                              {"progress", progress},  {"room", room}};
+        if (!peers::send(found->peer, msg))
+            return {false, QStringLiteral("Failed: the %1 that has %2 open just closed.").arg(found->peerHost, name)};
+        if (progress) return {true, QStringLiteral("Noted for %1.").arg(name)};
+        card(*chat, "out", {}, name, body);
+        const QString shown = room.isEmpty() ? QString() : QStringLiteral(" It shows in #%1 too, where the user follows your conversation.").arg(room);
+        return {true, QStringLiteral("Sent to %1 (in %2, another Rikugan on this machine). Its answer comes as a message from %1; wait "
+                                     "collects it.%3")
+                          .arg(name, found->peerHost, shown)};
+    }
     if (found->asleep)
         return {false, QStringLiteral("Not delivered: %1's chat is idle, and this run is the end of a chain of %2 messages from "
                                       "the user, so it cannot start another. Post it in a room, where %1 reads it when it next "
@@ -725,7 +891,7 @@ Routed toPeer(const std::shared_ptr<ChatContext>& chat, const QString& to, const
 
 namespace irc {
 
-bool enabled() { return databases::canOpenTab(); }
+bool enabled() { return databases::canOpenTab() || peers::running(); }
 
 QString databaseAddress(const DbContext& db) {
     Dbs all = databases::all();
@@ -752,10 +918,12 @@ void setChatOpener(ChatOpener opener) {
 }
 
 QList<RoomMember> openChats() {
+    peers::refreshNow();  // a Rikugan that crashed is not offered
     QList<RoomMember> out;
     const Dbs dbs = databases::all();
+    const std::vector<DbRef> every = everyDatabase(dbs);
     for (const std::shared_ptr<DbContext>& db : dbs) {
-        const QString address = addressIn(*db, dbs);
+        const QString address = addressAmong(db->dbId, every);
         QList<ChatEntry> chats = db->chats->chats();
         std::sort(chats.begin(), chats.end(), [](const ChatEntry& a, const ChatEntry& b) { return a.createdAt < b.createdAt; });
         for (const ChatEntry& e : std::as_const(chats)) {
@@ -764,12 +932,46 @@ QList<RoomMember> openChats() {
             out << RoomMember{e.handle, db->dbId, address, e.chatId, e.title};
         }
     }
+    // the chats of the other Rikugan processes on this machine, as they publish them (each with its handle)
+    QSet<QString> local;
+    for (const std::shared_ptr<DbContext>& db : dbs) local.insert(db->dbId);
+    for (const peers::Peer& p : peers::others())
+        for (const peers::Chat& c : p.chats)
+            if (!local.contains(c.db) && !c.handle.isEmpty()) out << RoomMember{c.handle, c.db, addressAmong(c.db, every), c.chat, c.title};
     return out;
+}
+
+QList<OtherDatabase> otherDatabases() {
+    QList<OtherDatabase> out;
+    Dbs dbs = databases::all();
+    const std::vector<DbRef> every = everyDatabase(dbs);
+    releaseOnUi(std::move(dbs));
+    for (const peers::Peer& p : peers::others())
+        for (const peers::Database& d : p.databases)
+            for (const DbRef& r : every)
+                if (r.id == d.id && r.peer == p.id) out << OtherDatabase{addressAmong(d.id, every), d.file, peers::hostLabel(p.host)};
+    return out;
+}
+
+QString hostOf(const QString& dbId) {
+    if (const std::shared_ptr<DbContext> db = databases::find(dbId); db && db->dbId == dbId) return {};
+    if (const std::optional<peers::Peer> p = peers::ownerOf(dbId)) return peers::hostLabel(p->host);
+    return {};
 }
 
 std::optional<RoomMember> memberOf(const QString& dbId, const QString& chatId) {
     const std::shared_ptr<DbContext> db = databases::find(dbId);
-    if (!db || db->dbId != dbId) return std::nullopt;
+    if (!db || db->dbId != dbId) {
+        // a chat of another Rikugan: its handle is the one that process gave it
+        if (const std::optional<peers::Peer> p = peers::ownerOf(dbId))
+            if (const peers::Chat* c = p->chat(dbId, chatId); c && !c->handle.isEmpty()) {
+                Dbs dbs = databases::all();
+                const QString address = addressAmong(dbId, everyDatabase(dbs));
+                releaseOnUi(std::move(dbs));
+                return RoomMember{c->handle, dbId, address, chatId, c->title};
+            }
+        return std::nullopt;
+    }
     const ChatEntry* e = db->chats->find(chatId);
     if (!e) return std::nullopt;
     QString handle = e->handle;
@@ -777,6 +979,7 @@ std::optional<RoomMember> memberOf(const QString& dbId, const QString& chatId) {
         handle = freshHandle();
         db->chats->setHandle(chatId, handle);
         e = db->chats->find(chatId);
+        peers::changed();  // the other Rikugan processes see it by its handle
     }
     if (const std::shared_ptr<ChatContext> c = liveChat(dbId, chatId)) c->setHandle(handle);
     return RoomMember{handle, dbId, databaseAddress(*db), chatId, e->title};
@@ -798,7 +1001,14 @@ RoomMember memberOf(ChatContext& chat) {
 
 MemberState stateOf(const RoomMember& m) {
     const std::shared_ptr<DbContext> db = databases::find(m.db);
-    if (!db || db->dbId != m.db) return MemberState::DatabaseClosed;
+    if (!db || db->dbId != m.db) {
+        const std::optional<peers::Peer> p = peers::ownerOf(m.db);
+        if (!p) return MemberState::DatabaseClosed;
+        const peers::Chat* c = p->chat(m.db, m.chat);
+        if (!c) return MemberState::Deleted;
+        if (c->state == QLatin1String("running")) return MemberState::Running;
+        return c->state == QLatin1String("open") ? MemberState::Open : MemberState::Closed;
+    }
     if (!db->chats->find(m.chat)) return MemberState::Deleted;
     const std::shared_ptr<ChatContext> c = liveChat(m.db, m.chat);
     if (!c) return MemberState::Closed;
@@ -873,6 +1083,7 @@ void attach(const std::shared_ptr<ChatContext>& chat) {
     }
     // what its rooms said while it was closed (or before it joined a database open again) reaches it now
     deliverUnread(chat, true);
+    peers::changed();  // open, for the other Rikugan processes
 }
 
 void detach(const ChatContext* chat) {
@@ -888,6 +1099,7 @@ void detach(const ChatContext* chat) {
         r.roomOf.erase(chat);  // by address: the context may go with its session
     }
     dropAnswering(chat);
+    peers::changed();  // closed, for the other Rikugan processes
 }
 
 void runStarted(const ChatContext* chat) {
@@ -898,9 +1110,13 @@ void runStarted(const ChatContext* chat) {
         if (const auto it = r.answering.find(chat); it != r.answering.end()) rooms = it->second;
     }
     for (const QString& room : rooms) RoomStore::instance().changed(room);  // it types there now
+    peers::changed();                                                       // and working, in the other processes
 }
 
-void runEnded(const ChatContext* chat) { dropAnswering(chat); }
+void runEnded(const ChatContext* chat) {
+    dropAnswering(chat);
+    peers::changed();  // the other Rikugan processes see it idle
+}
 
 QStringList typing(const QString& room) {
     const QString id = RoomStore::slug(room);
@@ -915,6 +1131,11 @@ QStringList typing(const QString& room) {
         }
         if (answering && c->running && !c->handle().isEmpty()) out << c->handle();
     }
+    // the chats of the other Rikugan processes, as they publish it
+    for (const peers::Peer& p : peers::others())
+        for (const peers::Chat& c : p.chats)
+            if (c.state == QLatin1String("running") && c.answering.contains(id) && !c.handle.isEmpty() && !out.contains(c.handle))
+                out << c.handle;
     out.sort(Qt::CaseInsensitive);
     return out;
 }
@@ -951,6 +1172,110 @@ void outgoing(const std::shared_ptr<ChatContext>& chat, const std::weak_ptr<OmcS
     });
 }
 
+namespace {
+
+// What this process publishes to the other Rikugan processes: its open databases, and their used chats with their
+// handles (given now to a chat that has none, so the others can invite it), state and the rooms they answer in. UI
+// thread.
+QJsonObject presence() {
+    const Dbs dbs = databases::all();
+    const Chats live = liveChats();
+    QJsonArray dbsJson, chatsJson;
+    for (const std::shared_ptr<DbContext>& db : dbs) {
+        const QString file = db->host->inputPath().isEmpty() ? db->host->databasePath() : db->host->inputPath();
+        dbsJson.append(QJsonObject{{"id", db->dbId}, {"base", baseName(*db)}, {"file", file}, {"openedAt", double(databases::openedAt(db->dbId))}});
+        const QList<ChatEntry> entries = db->chats->chats();
+        for (const ChatEntry& e : entries) {
+            std::shared_ptr<ChatContext> c;
+            for (const std::shared_ptr<ChatContext>& x : live)
+                if (x->dbId == db->dbId && x->chatId == e.chatId && !x->session.expired()) c = x;
+            if (e.sessionFile.isEmpty() && e.title.isEmpty() && e.handle.isEmpty() && !c) continue;  // never used
+            QString handle = e.handle;
+            if (handle.isEmpty()) {
+                handle = freshHandle();
+                db->chats->setHandle(e.chatId, handle);
+                if (c) c->setHandle(handle);
+            }
+            QJsonArray answering;
+            if (c) {
+                Registry& r = registry();
+                std::lock_guard<std::mutex> g(r.mu);
+                if (const auto it = r.answering.find(c.get()); it != r.answering.end())
+                    for (const QString& room : it->second) answering.append(room);
+            }
+            chatsJson.append(QJsonObject{{"db", db->dbId},
+                                         {"chat", e.chatId},
+                                         {"handle", handle},
+                                         {"title", e.title},
+                                         {"state", !c ? "closed" : c->running ? "running" : "open"},
+                                         {"answering", answering}});
+        }
+    }
+    return {{"databases", dbsJson}, {"chats", chatsJson}};
+}
+
+// A message from another Rikugan process (its inbox file). UI thread.
+void fromPeer(const QJsonObject& m) {
+    const QString kind = m.value(QStringLiteral("kind")).toString();
+    if (kind == QLatin1String("room")) {
+        RoomStore::instance().changed(m.value(QStringLiteral("room")).toString());  // it wrote the room: redraw it
+        return;
+    }
+    const std::shared_ptr<DbContext> db = databases::find(m.value(QStringLiteral("db")).toString());
+    if (!db || db->dbId != m.value(QStringLiteral("db")).toString()) return;  // closed here meanwhile: the room keeps it
+    const bool wake = m.value(QStringLiteral("wake")).toBool();
+    if (kind == QLatin1String("deliver")) {
+        // a room it is in got a post (or an answer to its post): its unread messages, by this process's rules
+        const QString chatId = m.value(QStringLiteral("chat")).toString();
+        if (const std::shared_ptr<ChatContext> c = liveChat(db->dbId, chatId)) irc::deliverUnread(c, wake);
+        else if (wake && db->chats->find(chatId)) openChat(db, chatId);  // opening it delivers (irc::attach)
+        return;
+    }
+    if (kind != QLatin1String("direct")) return;
+    const bool progress = m.value(QStringLiteral("progress")).toBool();
+    std::shared_ptr<ChatContext> c;
+    if (m.value(QStringLiteral("database")).toBool()) {
+        c = listenerOf(db, liveChats(), m.value(QStringLiteral("fromDb")).toString());
+        if (!c && wake && !progress) c = openChat(db, chatToOpen(db));
+    } else {
+        const QString chatId = m.value(QStringLiteral("chat")).toString();
+        c = liveChat(db->dbId, chatId);
+        if (!c && wake && !progress && db->chats->find(chatId)) c = openChat(db, chatId);
+    }
+    if (!c || (!c->running && !wake && !progress)) return;
+    const QString from = m.value(QStringLiteral("from")).toString();
+    const QString body = m.value(QStringLiteral("body")).toString();
+    if (!deliver(*c, from, clean(body), false, m.value(QStringLiteral("hop")).toInt(), progress) || progress) return;
+    card(*c, "in", {}, from, body);
+    const QString room = RoomStore::slug(m.value(QStringLiteral("room")).toString());
+    if (!room.isEmpty()) {
+        // the sender's conversation is in that room: this chat's answer shows there too, and it types there meanwhile
+        {
+            Registry& r = registry();
+            std::lock_guard<std::mutex> g(r.mu);
+            r.roomOf[c.get()] = room;
+        }
+        setAnswering(c.get(), room, true);
+    }
+}
+
+}  // namespace
+
+void startPeers(const QString& host) {
+    peers::setPresenceSource(presence);
+    peers::setHandler(fromPeer);
+    // another process's chats changed (working, typing, a chat or database came or went): the rooms redraw
+    QObject::connect(peers::notifier(), &ChangeNotifier::changed, uiAnchor(), [] { RoomStore::instance().changed(QString()); });
+    // whatever this process writes in a room, the others redraw
+    RoomStore::instance().setOnWrite([](const QString& room) { peers::broadcast(QJsonObject{{"kind", "room"}, {"room", room}}); });
+    peers::start(host);
+}
+
+void stopPeers() {
+    RoomStore::instance().setOnWrite({});
+    peers::stop();
+}
+
 std::optional<Reach> userPost(const QString& room, const QString& body, QString* error) {
     RoomMessage m;
     m.room = room;
@@ -959,8 +1284,8 @@ std::optional<Reach> userPost(const QString& room, const QString& body, QString*
     const std::optional<RoomMessage> posted = RoomStore::instance().post(m, error);
     if (!posted) return std::nullopt;
     const std::optional<RoomInfo> info = RoomStore::instance().room(posted->room);
-    if (!info) return spread({}, {}, nullptr, true);
-    return spread(info->members, RoomStore::mentions(posted->body, *info), nullptr, true);
+    if (!info) return spread(posted->room, {}, {}, nullptr, true);
+    return spread(posted->room, info->members, RoomStore::mentions(posted->body, *info), nullptr, true);
 }
 
 }  // namespace irc

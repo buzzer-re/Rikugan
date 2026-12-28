@@ -4,6 +4,7 @@
 
 #include "common/agent/ChatTools.h"
 #include "common/agent/Databases.h"
+#include "common/agent/Peers.h"
 #include "common/agent/RecentSessions.h"
 #include "common/config/Paths.h"
 #include "common/omc/AgentHome.h"
@@ -25,8 +26,11 @@ std::shared_ptr<DbContext> DbContext::create(std::unique_ptr<Host> host) {
     AgentHome::syncHostSkills(db->scratchDir(), db->host->hostName());  // its host's own skills, for its chats only
     db->recordLocation();
     databases::add(db);
+    peers::changed();  // the other Rikugan processes see it open
     return db;
 }
+
+DbContext::~DbContext() { peers::changed(); }
 
 void DbContext::stopBackgroundWork() {
     if (verifier) verifier->stop();

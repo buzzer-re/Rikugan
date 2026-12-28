@@ -5,9 +5,11 @@
 // shows the rooms, creates them with the chats the user invites, and posts as the user. Each room is
 // ~/.rikugan/rooms/<id>/ with room.json and an append-only messages.jsonl (writes under the room's lock file, so a
 // second Rikugan on the machine can share the folder). Thread-safe.
+#include <functional>
 #include <optional>
 
 #include <QHash>
+#include <QPair>
 #include <QJsonObject>
 #include <QList>
 #include <QSet>
@@ -108,9 +110,12 @@ public:
     // The chat has been given the room's messages up to `ts`: its mark moves forward, never back.
     void markDelivered(const QString& room, const QString& db, const QString& chat, qint64 ts);
 
-    // Something shown about `room` changed that the store does not hold (who is typing, irc::typing): the room's
-    // watchers redraw it.
+    // Something shown about `room` changed that the store does not hold (who is typing, irc::typing), or another
+    // Rikugan process wrote it: the room's watchers redraw it.
     void changed(const QString& room);
+    // Called after this process writes a room (created, members changed, a message posted, a mark moved), off the
+    // store's lock: the other Rikugan processes are told to redraw it (IrcBridge). Set once at start.
+    void setOnWrite(std::function<void(const QString& room)> fn);
 
     // A room changed (its id) or the list did (""). Construct-on-first-use on the UI thread.
     ChangeNotifier* notifier();
@@ -125,10 +130,14 @@ private:
     template <typename F>
     std::optional<RoomInfo> change(const QString& room, QString* error, F&& fn);
     qint64 lastTsLocked(const QString& id);  // the store's lock held
+    void wrote(const QString& id);           // after a write: onWrite_ (no lock held)
 
     QString rootOverride_;
     QPointer<ChangeNotifier> notifier_;
-    QHash<QString, qint64> lastTs_;  // room -> its newest message's ts, under the store's lock
+    std::function<void(const QString&)> onWrite_;
+    // room -> (its log's size, its newest message's ts), under the store's lock: another process's append changes the
+    // size, and the log is read again
+    QHash<QString, QPair<qint64, qint64>> lastTs_;
 };
 
 }  // namespace rk

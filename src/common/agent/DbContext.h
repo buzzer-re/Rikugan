@@ -16,6 +16,11 @@
 namespace rk {
 
 struct DbContext {
+    DbContext() = default;
+    ~DbContext();  // the other Rikugan processes see it gone (Peers.h)
+    DbContext(const DbContext&) = delete;
+    DbContext& operator=(const DbContext&) = delete;
+
     std::unique_ptr<Host> host;
     QString dbId;
     ToolRegistry registry;

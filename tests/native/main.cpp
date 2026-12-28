@@ -88,10 +88,12 @@ int freshSettingsProbe(int argc, char** argv) {
 }  // namespace
 
 int crashProbe(int argc, char** argv);  // test_crash.cpp
+int peerProbe(int argc, char** argv);   // test_peers.cpp
 
 int main(int argc, char** argv) {
     if (argc > 1 && qstrcmp(argv[1], "--fresh-settings-probe") == 0) return freshSettingsProbe(1, argv);
     if (argc > 3 && qstrcmp(argv[1], "--crash-probe") == 0) return crashProbe(argc, argv);
+    if (argc > 4 && qstrcmp(argv[1], "--peer-probe") == 0) return peerProbe(argc, argv);
 
     QTemporaryDir tmp;
     tmp.setAutoRemove(qEnvironmentVariableIsEmpty("RK_KEEP_TMP"));

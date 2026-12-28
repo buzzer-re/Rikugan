@@ -36,6 +36,9 @@ public:
     std::shared_ptr<DbContext> db() const { return db_; }
     bool busy() const { return busy_; }
     bool isOpen() const;
+    // The next message the model expects from the user (suggest_next_message): empty while it works, before its first
+    // run and when it makes no guess.
+    QString suggestion() const { return suggestion_; }
     // What waits for the agent: messages already handed to the running agent (it reads them at its next turn),
     // then the ones that wait for the run to end (commands).
     QStringList queued() const { return steering_ + queue_; }
@@ -97,6 +100,7 @@ Q_SIGNALS:
     void frame(const QJsonObject& frame);        // omc frames and Rikugan-side events, in order
     void transcriptLoaded(const QJsonArray& messages);
     void busyChanged(bool busy);
+    void suggestionChanged();
     // its omc session opened or closed (a closed chat is offline in rooms)
     void openChanged(bool open);
     void queueChanged(const QStringList& queued);
@@ -119,6 +123,7 @@ private:
     void reclaimSteering();
     void queueUpdated();
     void finishPrompt(const QString& status, const QString& error, const QString& text);
+    void requestSuggestion();
     void setBusy(bool busy);  // busy_, the context's run state, busyChanged
     void persistEntry();
     void changeSetting(const QJsonObject& request);
@@ -139,6 +144,9 @@ private:
     QList<QPair<QString, QList<Attachment>>> queuedAttachments_;  // the files of queued messages, by text
     std::function<void(const QString&)> commandRunner_;
     bool busy_ = false;
+    bool turnRan_ = false;   // the prompt in progress ran the agent (a command such as /compact does not)
+    QString suggestion_;
+    int suggestionFor_ = 0;  // the point of the chat a suggestion was asked at: a later run makes it stale
     bool omcRun_ = false;  // the run in progress was started by omc (a woken session), not by sendPrompt or runJob
     bool transcriptPending_ = false;
     bool reopenWhenIdle_ = false;  // hostToolsChanged / settingsChanged while busy

@@ -93,6 +93,8 @@ public:
     // Off while only a card's buttons can answer or no database is open.
     void setInputEnabled(bool enabled);
     void setPlaceholder(const QString& text);
+    // A next message shown in place of the placeholder while the box is empty: Tab puts it in the box, nothing sends it.
+    void setSuggestion(const QString& text);
     void setModelLabel(const QString& label, const QString& tooltip);
     void setMode(const QString& mode);  // the running mode chip; empty hides it
     void setQueue(const QStringList& queued);
@@ -134,6 +136,8 @@ private:
     QList<PaletteEntry> mentionEntries(const QString& kind, const QString& query) const;
     void acceptCommand(const QString& key);
     void syncButton();
+    bool suggesting() const { return enabled_ && !running_ && !suggestion_.isEmpty(); }
+    void syncPlaceholder();
     void restyle();
     void rebuildImages();
     void rebuildAttachments();
@@ -162,6 +166,8 @@ private:
     QList<CommandInfo> commands_;
     QStringList history_;
     int historyPos_ = -1;
+    QString placeholder_;
+    QString suggestion_;
     bool running_ = false;
     bool enabled_ = true;
 };

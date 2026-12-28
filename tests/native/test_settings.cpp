@@ -142,6 +142,9 @@ private Q_SLOTS:
             auto* verify = dlg.findChild<QCheckBox*>(QStringLiteral("verifyFindings"));
             QVERIFY(verifier && verify);
             QVERIFY(verify->isChecked());
+            auto* suggest = dlg.findChild<QCheckBox*>(QStringLiteral("suggestNext"));
+            QVERIFY(suggest && suggest->isChecked());
+            suggest->setChecked(false);
             QVERIFY(rktest::waitFor([&] { return verifier->findData(QStringLiteral("modemock/m1")) >= 0; }, 30000));
             QVERIFY(verifier->findData(QStringLiteral("mock/mock-1")) >= 0);
             QCOMPARE(verifier->currentData().toString(), QString());  // same as the chat
@@ -152,6 +155,7 @@ private Q_SLOTS:
         QCOMPARE(rk::RikuganConfig::instance().verifierModel, QStringLiteral("modemock/m1"));
         QCOMPARE(rk::RikuganConfig::load().verifierModel, QStringLiteral("modemock/m1"));
         QVERIFY(!rk::RikuganConfig::load().verifyFindings);
+        QVERIFY(!rk::RikuganConfig::load().suggestNextMessage);
         {
             // the choice survives the model list arriving (the combo is refilled then)
             rk::SettingsDialog dlg;
@@ -367,6 +371,54 @@ private Q_SLOTS:
             const QString o = offered(dlg);
             QVERIFY2(!o.contains(QLatin1String("local-coder")) && o != QLatin1String("no model list"), qPrintable(o));
         }
+    }
+
+    // Extended context is on by default: omc's config.yml says so from the start, so a model with a long-context tier
+    // gets its largest window; Settings turns it off and on without a restart. claude-haiku-5-5 has 100K standard and
+    // 1M extended; a placeholder key makes it listed (nothing is sent to the provider).
+    void extendedContextAppliesWithoutRestart() {
+        const rk::RikuganConfig original = rk::RikuganConfig::instance();
+        QVERIFY(original.extendedContext);
+        QVERIFY2(rk::readFile(agentFile("config.yml")).contains("extendedContext: true"), rk::readFile(agentFile("config.yml")).constData());
+        rk::setEnv("ANTHROPIC_API_KEY", QStringLiteral("rk-test-placeholder"));
+        const auto restore = qScopeGuard([&] {
+            rk::RikuganConfig::instance() = original;
+            QVERIFY(original.save());
+            QVERIFY(applyNow());
+            rk::unsetEnv("ANTHROPIC_API_KEY");
+        });
+        // the window omc gives the model now (0 when it is not listed)
+        auto window = [] {
+            auto out = std::make_shared<std::atomic<qint64>>(-1);
+            rk::ServiceSession::get()->post([out](rk::OmcSession& s) {
+                const QJsonObject r = s.request(QJsonObject{{"type", "get_available_models"}});
+                qint64 w = 0;
+                for (const QJsonValue& v : r.value(QStringLiteral("data")).toObject().value(QStringLiteral("models")).toArray()) {
+                    const QJsonObject m = v.toObject();
+                    if (m.value(QStringLiteral("provider")).toString() == QLatin1String("anthropic") &&
+                        m.value(QStringLiteral("id")).toString() == QLatin1String("claude-haiku-5-5"))
+                        w = qint64(m.value(QStringLiteral("contextWindow")).toDouble());
+                }
+                *out = w;
+            });
+            rktest::waitFor([&] { return out->load() >= 0; }, 30000);
+            return out->load();
+        };
+        auto setExtended = [](bool on) {
+            rk::SettingsDialog dlg;
+            auto* box = dlg.findChild<QCheckBox*>(QStringLiteral("extendedContext"));
+            if (!box) return false;
+            box->setChecked(on);
+            clickOk(dlg);
+            return dlg.result() == int(QDialog::Accepted);
+        };
+        QCOMPARE(window(), qint64(1000000));
+        QVERIFY(setExtended(false));
+        QVERIFY(applyNow());
+        QVERIFY2(rktest::waitFor([&] { return window() == 100000; }, 20000), qPrintable(QString::number(window())));
+        QVERIFY(setExtended(true));
+        QVERIFY(applyNow());
+        QVERIFY2(rktest::waitFor([&] { return window() == 1000000; }, 20000), qPrintable(QString::number(window())));
     }
 
     // Binary Ninja's MCP server address ("binja_mcp_url"): empty means Binary Ninja's own settings decide.

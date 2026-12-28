@@ -57,6 +57,7 @@ RikuganConfig RikuganConfig::load() {
     boolean("use_omc_logins", c.useOmcLogins);
     boolean("use_external_logins", c.useExternalLogins);
     boolean("discover_local_models", c.discoverLocalModels);
+    boolean("extended_context", c.extendedContext);
     boolean("auto_allow_files", c.autoAllowFiles);
     boolean("auto_allow_commands", c.autoAllowCommands);
     boolean("approve_mutations", c.approveMutations);
@@ -70,6 +71,7 @@ RikuganConfig RikuganConfig::load() {
     integer("smooth_streaming_ms", c.smoothStreamingMs);
     boolean("verify_findings", c.verifyFindings);
     boolean("rooms_auto_answer", c.roomsAutoAnswer);
+    boolean("suggest_next_message", c.suggestNextMessage);
     str("verifier_model", c.verifierModel);
     boolean("check_for_updates", c.checkForUpdates);
     c.disabledSkills = toStrings(o.value(QStringLiteral("disabled_skills")));
@@ -112,6 +114,7 @@ bool RikuganConfig::save() const {
         {"use_omc_logins", c.useOmcLogins},
         {"use_external_logins", c.useExternalLogins},
         {"discover_local_models", c.discoverLocalModels},
+        {"extended_context", c.extendedContext},
         {"auto_allow_files", c.autoAllowFiles},
         {"auto_allow_commands", c.autoAllowCommands},
         {"approve_mutations", c.approveMutations},
@@ -125,6 +128,7 @@ bool RikuganConfig::save() const {
         {"smooth_streaming_ms", c.smoothStreamingMs},
         {"verify_findings", c.verifyFindings},
         {"rooms_auto_answer", c.roomsAutoAnswer},
+        {"suggest_next_message", c.suggestNextMessage},
         {"verifier_model", c.verifierModel},
         {"disabled_skills", fromStrings(c.disabledSkills)},
         {"active_profile", c.activeProfile},

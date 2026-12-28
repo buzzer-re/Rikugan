@@ -106,14 +106,23 @@ ToolResult listDatabases(ToolCall& call) {
     ChatContext& chat = chatOf(call);
     QStringList lines{QStringLiteral("Open databases (id, file, path%1):").arg(irc::enabled() ? QStringLiteral(", address") : QString())};
     for (const auto& db : databases::all()) lines << databaseLine(*db, chat.dbId);
+    const QList<irc::OtherDatabase> others = irc::otherDatabases();
+    if (!others.isEmpty()) {
+        lines << QStringLiteral("Open in other Rikugan apps on this machine (their chats answer agent://<address> and take part in "
+                                "rooms; their analysis tools are not this chat's):");
+        for (const irc::OtherDatabase& d : others)
+            lines << sanitize::stripInjectionMarkers(QStringLiteral("- %1  (%2, in %3)  address %4").arg(QFileInfo(d.file).fileName(), d.file, d.host, d.address));
+    }
     return ToolResult::ok(lines.join(QLatin1Char('\n')));
 }
 
 QString roomTime(qint64 ms) { return QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("yyyy-MM-dd HH:mm")); }
 
-// "amber-fox (a.bndb, "Decrypt config")"
+// "amber-fox (a.bndb, "Decrypt config")", and the app for a chat of another Rikugan: "teal-orca (b.exe in IDA Pro)"
 QString memberLine(const RoomMember& m) {
-    return m.title.isEmpty() ? QStringLiteral("%1 (%2)").arg(m.name, m.address) : QStringLiteral("%1 (%2, \"%3\")").arg(m.name, m.address, m.title);
+    const QString host = irc::hostOf(m.db);
+    const QString where = host.isEmpty() ? m.address : QStringLiteral("%1 in %2").arg(m.address, host);
+    return m.title.isEmpty() ? QStringLiteral("%1 (%2)").arg(m.name, where) : QStringLiteral("%1 (%2, \"%3\")").arg(m.name, where, m.title);
 }
 
 // Runs `f` on the UI thread, where chats.json and the chats' handles live.
@@ -803,10 +812,11 @@ bool chatToolVisible(const ChatContext& chat, const QString& name) {
     }
     if (name == QLatin1String("spawn_subagent")) return chat.depth == 0;
     // a host that opens a second database (Binary Ninja); a subagent on another database does not branch further
-    if (name == QLatin1String("list_databases") || name == QLatin1String("open_database") ||
-        name == QLatin1String("ask_database") || name == QLatin1String("list_rooms") || name == QLatin1String("read_room") ||
+    if (name == QLatin1String("open_database") || name == QLatin1String("ask_database")) return chat.depth == 0 && databases::canOpenTab();
+    // rooms and the databases they reach: this host's and the other Rikugan processes' on this machine
+    if (name == QLatin1String("list_databases") || name == QLatin1String("list_rooms") || name == QLatin1String("read_room") ||
         name == QLatin1String("create_room"))
-        return chat.depth == 0 && databases::canOpenTab();
+        return chat.depth == 0 && irc::enabled();
     if (name == QLatin1String("record_patch") || name == QLatin1String("research_note")) return chat.toolShown(name);
     // the verifier judges one finding and changes nothing else; only it gives a verdict
     if (name == QLatin1String("submit_verdict")) return !chat.verifyingFinding.isEmpty();

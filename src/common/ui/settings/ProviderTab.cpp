@@ -358,6 +358,12 @@ ProviderTab::ProviderTab(const RikuganConfig& cfg, QWidget* parent)
     discover_->setToolTip(tr("Looks for model servers on this machine as soon as the settings are saved, and lists "
                              "their models with the others."));
     layout->addWidget(discover_);
+    extendedContext_ = new QCheckBox(tr("Use each model's full context window (extended context)"));
+    extendedContext_->setObjectName(QStringLiteral("extendedContext"));
+    extendedContext_->setChecked(cfg.extendedContext);
+    extendedContext_->setToolTip(tr("Models with a long-context tier get their largest window instead of the standard one. "
+                                    "A long-context tier may cost more per token with some providers."));
+    layout->addWidget(extendedContext_);
     layout->addStretch();
     scroll->setWidget(content);
     outer->addWidget(scroll);
@@ -837,6 +843,7 @@ void ProviderTab::apply(RikuganConfig& c) const {
     c.useOmcLogins = useOmcLogins_->isChecked();
     c.useExternalLogins = useExternal_->isChecked();
     c.discoverLocalModels = discover_->isChecked();
+    c.extendedContext = extendedContext_->isChecked();
     c.customEndpoints = customs_;
     for (CustomEndpoint& e : c.customEndpoints) e.models = savedModels(e);
 }

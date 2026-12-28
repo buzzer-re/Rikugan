@@ -220,6 +220,18 @@ QJsonObject OmcSession::request(QJsonObject cmd, int timeoutMs) {
         std::shared_lock<std::shared_mutex> g(sMu_);
         if (!s_) return QJsonObject{{"success", false}, {"error", openError_.isEmpty() ? "session closed" : openError_}};
     }
+    const std::string id = sendRequest(cmd);
+    return awaitResponse(id, cmd.value(QStringLiteral("type")).toString(), timeoutMs);
+}
+
+void OmcSession::requestAsync(const QJsonObject& cmd, std::function<void(const QJsonObject&)> done) {
+    const std::string id = sendRequest(cmd);
+    spawnThread([self = shared_from_this(), id, type = cmd.value(QStringLiteral("type")).toString(), done = std::move(done)] {
+        done(self->awaitResponse(id, type, 60000));
+    });
+}
+
+std::string OmcSession::sendRequest(QJsonObject cmd) {
     const std::string id = "rk-" + std::to_string(nextId_++);
     cmd.insert(QStringLiteral("id"), QString::fromStdString(id));
     auto w = std::make_shared<Waiter>();
@@ -240,14 +252,19 @@ QJsonObject OmcSession::request(QJsonObject cmd, int timeoutMs) {
             omc_send(s_, compactJson(cmd).constData());
         }
     }
+    return id;
+}
+
+QJsonObject OmcSession::awaitResponse(const std::string& id, const QString& type, int timeoutMs) {
     std::unique_lock<std::mutex> lk(mu_);
+    const std::shared_ptr<Waiter> w = waiters_[id];
     // closing ends the wait: a long request (a login waits up to 30 min) must not keep the worker from freeing the
     // session, which is what stops omc's work behind it
     const bool ok = cv_.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&] { return w->done || closing_.load(); });
     waiters_.erase(id);
     if (closing_.load() && !w->done) return QJsonObject{{"success", false}, {"error", "session closed"}};
     if (!ok || w->frame.isEmpty())
-        return QJsonObject{{"success", false}, {"error", QStringLiteral("no response to %1").arg(cmd.value("type").toString())}};
+        return QJsonObject{{"success", false}, {"error", QStringLiteral("no response to %1").arg(type)}};
     return w->frame;
 }
 

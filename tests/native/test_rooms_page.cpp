@@ -241,12 +241,12 @@ private Q_SLOTS:
         runner = usedChat(a, "Decrypt the config blob");
         offline = usedChat(b, "Trace the C2 protocol");
         deleted = usedChat(b, "Old scratch notes");
-        b->chats->remove(deleted.chat);
         {
             auto gone = makeDb("rooms-page-gone", "gamma.bndb");
             lost = usedChat(gone, "Patch the license check");
             gone->stopBackgroundWork();
         }
+        b->chats->remove(deleted.chat);  // once every handle is given: a deleted chat's may be given again
         QVERIFY(rktest::waitFor([] { return !rk::databases::find("rooms-page-gone"); }, 5000));
         hub.add(a, *a->chats->find(online.chat)).session->ensureOpen();
         hub.add(a, *a->chats->find(runner.chat));

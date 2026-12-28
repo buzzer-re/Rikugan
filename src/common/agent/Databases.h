@@ -20,6 +20,8 @@ namespace databases {
 void add(const std::shared_ptr<DbContext>& db);
 // The open ones, the oldest first.
 std::vector<std::shared_ptr<DbContext>> all();
+// When `dbId` was registered (ms since the epoch; 0 when it is not open): rooms order every process's databases by it.
+qint64 openedAt(const QString& dbId);
 // By database id, or by the path of its database or input file.
 std::shared_ptr<DbContext> find(const QString& idOrPath);
 // How the host opens a file in a tab of its window (a view of the user's, with its own chats): on a tool worker.

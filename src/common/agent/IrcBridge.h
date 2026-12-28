@@ -12,7 +12,9 @@
 // longer open is named as not reached. A busy chat reads a message at its next step; an idle one is woken with a turn
 // of its own. A run that a message woke wakes no other chat with what it sends (it still reaches busy chats and the
 // rooms), so chats cannot keep each other running. Every message shows as a card in the chats it leaves and reaches
-// (rikugan_room). Only where one host holds several databases (Binary Ninja's tabs: databases::canOpenTab).
+// (rikugan_room). The chats of the other Rikugan processes on this machine (another IDA, a Binary Ninja: Peers.h) take
+// part too, once startPeers ran: their process delivers to them, by the same rules, from a message in its inbox. On
+// where a host holds several databases (Binary Ninja's tabs), or where this process takes part with the others.
 #include <functional>
 #include <memory>
 #include <optional>
@@ -36,8 +38,20 @@ namespace irc {
 // and have the answer come back, and stops two chats from keeping each other running.
 inline constexpr int kMaxWakeDepth = 3;
 
-// Whether chats get the bridge (a host with several databases).
+// Whether chats get the bridge (a host with several databases, or a process that takes part with the others).
 bool enabled();
+// Plugin init, UI thread: this process takes part in rooms with the other Rikugan processes on this machine, as `host`
+// ("ida" or "binja"). Unload: stopPeers.
+void startPeers(const QString& host);
+void stopPeers();
+// The host of the Rikugan process that has `dbId` open ("IDA Pro", "Binary Ninja"), or empty when it is this one's or
+// none has it. UI thread.
+QString hostOf(const QString& dbId);
+// The databases open in the other Rikugan processes, with their addresses.
+struct OtherDatabase {
+    QString address, file, host;
+};
+QList<OtherDatabase> otherDatabases();
 // The address of an open database: its file name, "-2", "-3" ... when another open one has the same; never starts
 // with '#'. The same while both stay open.
 QString databaseAddress(const DbContext& db);
